@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.EnumSet;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,8 +41,10 @@ public class WaitlistServiceImpl implements WaitlistService {
                 new TicketTypeNotFoundException(String.format("Ticket type with id %s not found", ticketTypeId))
         );
 
-        int purchasedCount = ticketRepository.countByTicketTypeId(ticketTypeId);
-        if (purchasedCount < ticketType.getTotalAvailable()) {
+        int reservedCount = ticketRepository.countByTicketTypeIdAndStatusIn(
+                ticketTypeId,
+                EnumSet.of(TicketStatusEnum.PENDING_PAYMENT, TicketStatusEnum.PURCHASED));
+        if (reservedCount < ticketType.getTotalAvailable()) {
             throw new IllegalStateException("Tickets are still available. You do not need to join the waitlist.");
         }
 

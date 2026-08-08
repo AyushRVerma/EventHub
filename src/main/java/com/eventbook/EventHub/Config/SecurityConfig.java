@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
@@ -18,13 +19,14 @@ import java.util.List;
 
 
 @Configuration
+@EnableMethodSecurity
 public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(
-            HttpSecurity http, 
-            UserProvisioningFilter userProvisioningFilter, 
-            JwtAuthenticationConverter jwtAuthenticationConverter, 
+            HttpSecurity http,
+            UserProvisioningFilter userProvisioningFilter,
+            JwtAuthenticationConverter jwtAuthenticationConverter,
             RateLimiterFilter rateLimiterFilter,
             OAuth2AuthenticationSuccessHandler oAuth2AuthenticationSuccessHandler) throws Exception {
 
@@ -36,7 +38,7 @@ public class SecurityConfig {
                                 authorize
                                         .requestMatchers("/swagger-ui/**" , "/v3/api-docs/**").permitAll()
                                         .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
-                                        .requestMatchers("/api/v1/auth/register", "/api/v1/config/**", "/api/v1/tickets/send-confirmation-email", "/api/v1/organizer/analytics").permitAll()
+                                        .requestMatchers("/api/v1/auth/register", "/api/v1/config/**").permitAll()
                                         .requestMatchers(HttpMethod.GET, "/api/v1/published-events", "/api/v1/published-events/**").permitAll()
                                         .requestMatchers(HttpMethod.GET, "/api/v1/events/*/photos", "/api/v1/events/photos/*").permitAll()
                                         .requestMatchers("/api/v1/events").hasRole("ORGANIZER")
@@ -44,6 +46,7 @@ public class SecurityConfig {
                                         .requestMatchers("/api/v1/ticket-validations/**")
                                         .hasAnyRole("STAFF", "ORGANIZER", "ADMIN")
                                         .requestMatchers(HttpMethod.POST, "/api/v1/events/*/ticket-types/*/tickets").hasRole("ATTENDEE")
+                                        .requestMatchers(HttpMethod.POST, "/api/v1/tickets/send-confirmation-email").hasRole("ADMIN")
                                         .anyRequest().authenticated())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session ->
@@ -78,5 +81,5 @@ public class SecurityConfig {
         return source;
     }
 
-    
+
 }

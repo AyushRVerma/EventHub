@@ -5,18 +5,23 @@ import com.eventbook.EventHub.domain.DTOs.GetEventDetailsResponseDto;
 import com.eventbook.EventHub.domain.entity.Event;
 import com.eventbook.EventHub.mappers.EventMapper;
 import com.eventbook.EventHub.repositories.EventRepository;
-import com.eventbook.EventHub.repositories.UserRepository;
 import com.eventbook.EventHub.services.EventService;
+import com.eventbook.EventHub.filters.RateLimiterFilter;
+import com.eventbook.EventHub.filters.UserProvisioningFilter;
+import com.eventbook.EventHub.Config.JpaConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.Optional;
 import java.util.UUID;
+import jakarta.servlet.FilterChain;
 
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -24,8 +29,11 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(EventController.class)
-
+@WebMvcTest(
+        value = EventController.class,
+        excludeFilters = @ComponentScan.Filter(
+                type = FilterType.ASSIGNABLE_TYPE,
+                classes = JpaConfiguration.class))
 public class EventControllerTest {
 
     @Autowired
@@ -38,7 +46,10 @@ public class EventControllerTest {
     private EventMapper eventMapper;
 
     @MockitoBean
-    private UserRepository userRepository;
+    private UserProvisioningFilter userProvisioningFilter;
+
+    @MockitoBean
+    private RateLimiterFilter rateLimiterFilter;
 
 //    @InjectMocks
 //    private EventController eventController;
@@ -49,7 +60,18 @@ public class EventControllerTest {
     private GetEventDetailsResponseDto mockDto;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
+        doAnswer(invocation -> {
+            FilterChain chain = invocation.getArgument(2);
+            chain.doFilter(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(userProvisioningFilter).doFilter(any(), any(), any());
+        doAnswer(invocation -> {
+            FilterChain chain = invocation.getArgument(2);
+            chain.doFilter(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(rateLimiterFilter).doFilter(any(), any(), any());
+
         userId = UUID.randomUUID();
         eventId = UUID.randomUUID();
 
@@ -71,8 +93,8 @@ public class EventControllerTest {
                 .thenReturn(mockDto);
 
         mockMvc.perform(get("/api/v1/events/" + eventId)
-                .with(jwt().jwt(builder -> builder.subject(userId.toString())))
-                .contentType(MediaType.APPLICATION_JSON))
+                        .with(jwt().jwt(builder -> builder.subject(userId.toString())))
+                        .contentType(MediaType.APPLICATION_JSON))
 
                 .andExpect(status().isOk())
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))

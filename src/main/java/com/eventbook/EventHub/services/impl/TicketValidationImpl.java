@@ -10,6 +10,7 @@ import com.eventbook.EventHub.services.TicketValidationService;
 import jakarta.annotation.Nonnull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
 
@@ -22,13 +23,15 @@ public class TicketValidationImpl   implements TicketValidationService{
     private final TicketRepository ticketRepository;
 
     @Override
+    @Transactional
     public TicketValidation validateTicketByQrCode(UUID qrCodeId) {
-       QrCode qrCode = qrCodeRepository.findByIdAndStatus(qrCodeId , QrCodeStatusEnum.ACTIVE)
+        QrCode qrCode = qrCodeRepository.findByIdAndStatus(qrCodeId , QrCodeStatusEnum.ACTIVE)
                 .orElseThrow(() -> new QrCodeNotFoundException(
                         String.format("QR Code with id %s not found", qrCodeId)
                 ));
 
-        Ticket ticket = qrCode.getTicket();
+        Ticket ticket = ticketRepository.findByIdWithLock(qrCode.getTicket().getId())
+                .orElseThrow(TicketNotFoundException::new);
 
         return validateTicket(ticket, TicketValidationMethod.QR_SCAN);
 
@@ -40,12 +43,13 @@ public class TicketValidationImpl   implements TicketValidationService{
         ticketValidation.setTicket(ticket);
         ticketValidation.setValidationMethod(ticketValidationMethod);
 
-        TicketValidationStatusEnum ticketValidationStatus = ticket.getValidation()
-                .stream()
-                .filter(v -> TicketValidationStatusEnum.VALID.equals(v.getStatus()))
-                .findFirst()
-                .map( v -> TicketValidationStatusEnum.INVALID)
-                .orElse((TicketValidationStatusEnum.INVALID));
+        boolean alreadyValidated = ticketValidationRespository.existsByTicketIdAndStatus(
+                ticket.getId(), TicketValidationStatusEnum.VALID);
+
+        TicketValidationStatusEnum ticketValidationStatus =
+                ticket.getStatus() == TicketStatusEnum.PURCHASED && !alreadyValidated
+                        ? TicketValidationStatusEnum.VALID
+                        : TicketValidationStatusEnum.INVALID;
 
         ticketValidation.setStatus(ticketValidationStatus);
 
@@ -53,8 +57,9 @@ public class TicketValidationImpl   implements TicketValidationService{
     }
 
     @Override
+    @Transactional
     public TicketValidation validateTicketByManually(UUID ticketId) {
-       Ticket ticket =  ticketRepository.findById(ticketId).orElseThrow(TicketNotFoundException::new);
-       return validateTicket(ticket, TicketValidationMethod.MANUAL);
+        Ticket ticket = ticketRepository.findByIdWithLock(ticketId).orElseThrow(TicketNotFoundException::new);
+        return validateTicket(ticket, TicketValidationMethod.MANUAL);
     }
 }

@@ -38,55 +38,39 @@ public class EventServiceImpl implements EventService {
     @Override
     @CacheEvict(value = {"published_events", "published_event_details"}, allEntries=true)
     public Event createdEvent(UUID organizerId, CreateEventRequest event) {
-       User organizer= userRepository.findById(organizerId)
-               .orElseThrow(() -> new UserNotFoundException(
-                       String.format("User with id %s not found", organizerId))
-               );
+        User organizer= userRepository.findById(organizerId)
+                .orElseThrow(() -> new UserNotFoundException(
+                        String.format("User with id %s not found", organizerId))
+                );
 
-        if(event.getStart()!=null && event.getEnd()!=null){
-            if(event.getStart().isAfter(event.getEnd())){
-                throw new InvalidEventDatesException("Event end date must be after the start date");
-            }
-        }
-
-        if(event.getSalesStart()!=null && event.getSalesEnd()!=null){
-            if(event.getSalesEnd().isAfter(event.getSalesEnd())){
-                throw new InvalidEventDatesException("Event sales end date must be after the Event sales start date");
-            }
-        }
-
-        if(event.getSalesStart()!=null && event.getSalesEnd()!=null && event.getStart()!=null && event.getEnd()!=null){
-            if(event.getSalesStart().isAfter(event.getStart()) && event.getSalesEnd().isAfter(event.getStart())){
-                throw new InvalidEventDatesException("Event start date must be after the Event sales duration date");
-            }
-        }
+        validateEventDates(event.getStart(), event.getEnd(), event.getSalesStart(), event.getSalesEnd());
 
 
         Event eventToCreate = new Event();
 
-       List<TicketType> ticketTypesToCreate = event.getTicketTypes().stream().map(
-               ticketType -> {
-                   TicketType ticketTypeToCreate = new TicketType();
-                   ticketTypeToCreate.setName(ticketType.getName());
-                   ticketTypeToCreate.setPrice(ticketType.getPrice());
-                   ticketTypeToCreate.setDescription(ticketType.getDescription());
-                   ticketTypeToCreate.setTotalAvailable(ticketType.getTotalAvailable());
-                   ticketTypeToCreate.setEvent(eventToCreate);
-                   return ticketTypeToCreate;
-               }).toList();
+        List<TicketType> ticketTypesToCreate = event.getTicketTypes().stream().map(
+                ticketType -> {
+                    TicketType ticketTypeToCreate = new TicketType();
+                    ticketTypeToCreate.setName(ticketType.getName());
+                    ticketTypeToCreate.setPrice(ticketType.getPrice());
+                    ticketTypeToCreate.setDescription(ticketType.getDescription());
+                    ticketTypeToCreate.setTotalAvailable(ticketType.getTotalAvailable());
+                    ticketTypeToCreate.setEvent(eventToCreate);
+                    return ticketTypeToCreate;
+                }).toList();
 
 
-       eventToCreate.setName(event.getName());
-       eventToCreate.setStart(event.getStart());
-       eventToCreate.setEnd(event.getEnd());
-       eventToCreate.setVenue(event.getVenue());
-       eventToCreate.setSalesStart(event.getSalesStart());
-       eventToCreate.setSalesEnd(event.getSalesEnd());
-       eventToCreate.setStatus(event.getStatus());
-       eventToCreate.setOrganizer(organizer);
-       eventToCreate.setTicketTypes(ticketTypesToCreate);
+        eventToCreate.setName(event.getName());
+        eventToCreate.setStart(event.getStart());
+        eventToCreate.setEnd(event.getEnd());
+        eventToCreate.setVenue(event.getVenue());
+        eventToCreate.setSalesStart(event.getSalesStart());
+        eventToCreate.setSalesEnd(event.getSalesEnd());
+        eventToCreate.setStatus(event.getStatus());
+        eventToCreate.setOrganizer(organizer);
+        eventToCreate.setTicketTypes(ticketTypesToCreate);
 
-       return eventRepository.save(eventToCreate);
+        return eventRepository.save(eventToCreate);
 
     }
 
@@ -113,27 +97,11 @@ public class EventServiceImpl implements EventService {
 
         }
 
-        if(event.getStart()!=null && event.getEnd()!=null){
-            if(event.getStart().isAfter(event.getEnd())){
-                throw new InvalidEventDatesException("Event end date must be after the start date");
-            }
-        }
-
-        if(event.getSalesStart()!=null && event.getSalesEnd()!=null){
-            if(event.getSalesEnd().isAfter(event.getSalesEnd())){
-                throw new InvalidEventDatesException("Event sales end date must be after the Event sales start date");
-            }
-        }
-
-        if(event.getSalesStart()!=null && event.getSalesEnd()!=null && event.getStart()!=null && event.getEnd()!=null){
-            if(event.getSalesStart().isAfter(event.getStart()) && event.getSalesEnd().isAfter(event.getStart())){
-                throw new InvalidEventDatesException("Event start date must be after the Event sales duration date");
-            }
-        }
+        validateEventDates(event.getStart(), event.getEnd(), event.getSalesStart(), event.getSalesEnd());
 
         Event existingEvent = eventRepository.findByIdAndOrganizerId(id, organizerId)
-        .orElseThrow(() -> new EventNotFoundException(
-                String.format("Event with id %s not found", id)));
+                .orElseThrow(() -> new EventNotFoundException(
+                        String.format("Event with id %s not found", id)));
 
         existingEvent.setName(event.getName());
         existingEvent.setStart(event.getStart());
@@ -153,14 +121,14 @@ public class EventServiceImpl implements EventService {
 
         existingEvent.getTicketTypes().removeIf(
                 existingTicketType -> !requestTicketTypeIds
-                                                .contains(existingTicketType.getId()));
+                        .contains(existingTicketType.getId()));
 
         Map<UUID, TicketType> existingTicketTypesIndex=existingEvent.getTicketTypes().stream()
                 .collect(Collectors.toMap(TicketType::getId, Function.identity()));
 
         for(UpdateTicketTypeRequest ticketType :  event.getTicketTypes()){
             if(ticketType.getId()==null){
-                 //create
+                //create
                 TicketType ticketTypeToCreate = new TicketType();
                 ticketTypeToCreate.setName(ticketType.getName());
                 ticketTypeToCreate.setPrice(ticketType.getPrice());
@@ -171,13 +139,13 @@ public class EventServiceImpl implements EventService {
 
             }
             else if(existingTicketTypesIndex.containsKey(ticketType.getId())){
-                 //update
-                 TicketType existingTicketType = existingTicketTypesIndex.get(ticketType.getId());
+                //update
+                TicketType existingTicketType = existingTicketTypesIndex.get(ticketType.getId());
 
-                 existingTicketType.setName(ticketType.getName());
-                 existingTicketType.setPrice(ticketType.getPrice());
-                 existingTicketType.setDescription(ticketType.getDescription());
-                 existingTicketType.setTotalAvailable(ticketType.getTotalAvailable());
+                existingTicketType.setName(ticketType.getName());
+                existingTicketType.setPrice(ticketType.getPrice());
+                existingTicketType.setDescription(ticketType.getDescription());
+                existingTicketType.setTotalAvailable(ticketType.getTotalAvailable());
 
             }
 
@@ -202,20 +170,36 @@ public class EventServiceImpl implements EventService {
 //    @Cacheable(value="published_events", key="#pageable.pageNumber + '-' + #pageable.pageSize")
     public Page<ListPublishedEventResponseDto> listPublishedEvents(Pageable pageable) {
         Page<Event> events= eventRepository.findByStatus(EventStatusEnum.PUBLISHED, pageable);
-       return events.map(eventMapper::toListPublishedEventResponseDto);
+        return events.map(eventMapper::toListPublishedEventResponseDto);
     }
 
     @Override
     public Page<ListPublishedEventResponseDto> searchPublishedEvents(String query, Pageable pageable) {
-          return eventRepository.searchEvents(query, pageable)
-                  .map(eventMapper::toListPublishedEventResponseDto);
+        return eventRepository.searchEvents(query, pageable)
+                .map(eventMapper::toListPublishedEventResponseDto);
     }
 
     @Override
     @Cacheable(value = "published_event_details", key = "#id")
     public Optional<GetPublishedEventDetailsResponseDto> getPublishedEvents(UUID id) {
-       return eventRepository.findByIdAndStatus(id, EventStatusEnum.PUBLISHED)
-               .map(eventMapper::toGetPublishedEventDetailsResponseDto);
+        return eventRepository.findByIdAndStatus(id, EventStatusEnum.PUBLISHED)
+                .map(eventMapper::toGetPublishedEventDetailsResponseDto);
+    }
+
+    private void validateEventDates(
+            java.time.LocalDateTime start,
+            java.time.LocalDateTime end,
+            java.time.LocalDateTime salesStart,
+            java.time.LocalDateTime salesEnd) {
+        if (start != null && end != null && !start.isBefore(end)) {
+            throw new InvalidEventDatesException("Event end date must be after the start date");
+        }
+        if (salesStart != null && salesEnd != null && !salesStart.isBefore(salesEnd)) {
+            throw new InvalidEventDatesException("Event sales end date must be after the event sales start date");
+        }
+        if (salesEnd != null && start != null && salesEnd.isAfter(start)) {
+            throw new InvalidEventDatesException("Ticket sales must end before the event starts");
+        }
     }
 
 
