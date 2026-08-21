@@ -1,114 +1,163 @@
 # EventHub
 
-> A Spring Boot backend for managing events, selling digital tickets, and validating attendees at the venue.
+> A Spring Boot REST API for creating events, selling tickets, processing payments, managing waitlists, and validating attendees at the venue.
 
-EventHub gives organizers a secure API for creating and operating events, while attendees can discover published events, purchase tickets, retrieve QR codes, and have tickets validated at entry. The project uses a layered architecture, PostgreSQL persistence, JWT authentication, Redis-backed rate limiting, and Docker-based local infrastructure.
+EventHub provides the backend for a role-based event ticketing platform. Organizers can publish events and monitor sales, attendees can reserve and pay for tickets, and venue teams can validate QR codes at entry. The application combines PostgreSQL persistence, Keycloak/JWT authentication, Razorpay payments, Redis rate limiting, RabbitMQ workflows, email notifications, and local event-photo storage.
+
+## Table of contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Technology stack](#technology-stack)
+- [Project structure](#project-structure)
+- [Prerequisites](#prerequisites)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [Authentication and roles](#authentication-and-roles)
+- [API reference](#api-reference)
+- [Example requests](#example-requests)
+- [Payment, messaging, and waitlist flow](#payment-messaging-and-waitlist-flow)
+- [Rate limiting](#rate-limiting)
+- [Event photos](#event-photos)
+- [Testing](#testing)
+- [Current implementation notes](#current-implementation-notes)
+- [Contributing](#contributing)
+- [Author](#author)
 
 ## Features
 
 ### Event management
 
-- Create an event with one or more ticket types.
-- View, update, list, and delete events belonging to the authenticated organizer.
-- Maintain the event lifecycle with `DRAFT`, `PUBLISHED`, `CANCELLED`, and `COMPLETED` statuses.
-- Validate event and ticket-sale dates.
-- Add, update, or remove ticket types as part of an event update.
+- Create, read, update, list, and delete organizer-owned events.
+- Define multiple ticket tiers with independent prices, descriptions, and capacities.
+- Manage the event lifecycle with `DRAFT`, `PUBLISHED`, `CANCELLED`, and `COMPLETED` states.
+- Validate event dates and ticket-sales windows.
+- Browse and search paginated public events.
+- Upload and display event photos.
 
-### Public discovery and ticketing
+### Ticketing and payments
 
-- Browse and paginate published events without authentication.
-- Search published events with the `q` query parameter.
-- Purchase a ticket for an event ticket type.
-- Enforce ticket availability and return a domain error when inventory is exhausted.
-- List an attendee’s tickets and retrieve ticket details.
+- Reserve inventory while a payment is pending.
+- Create Razorpay orders in INR and return the checkout data required by a frontend.
+- Verify Razorpay webhook signatures.
+- Confirm tickets only after `payment.captured` or `order.paid` webhook events.
+- Generate a QR code after successful payment.
+- List, inspect, download, and cancel a user's tickets.
+- Prevent overselling with a pessimistic database lock and reserved-ticket counting.
 
-### QR codes and venue validation
+### Waitlists and notifications
 
-- Generate a QR code when a ticket is purchased.
-- Download a ticket’s QR code as a PNG image.
-- Validate entry by QR scan or manually with a ticket ID.
-- Record validation method and status, preventing duplicate entry.
+- Join a ticket-type waitlist when inventory is unavailable.
+- Publish ticket-release events to RabbitMQ after cancellation or failed payment.
+- Process the next waiting attendee asynchronously.
+- Publish successful purchases to an email queue.
+- Send HTML ticket-confirmation emails through SMTP.
 
-### Security and reliability
+### Operations and security
 
-- OAuth2 resource-server security with JWT bearer tokens.
-- Role-based authorization for organizers and attendees.
-- Stateless Spring Security configuration with a user-provisioning filter.
-- Redis-backed rate limiting on ticket purchases: **5 requests per user and purchase path per 60 seconds**.
-- Request validation, domain-specific exceptions, and consistent error responses.
-- Swagger/OpenAPI documentation with bearer-token support.
+- Authenticate bearer tokens as an OAuth2 resource server.
+- Support Keycloak realm roles and a custom `roles` JWT claim.
+- Register password users through the Keycloak Admin API.
+- Provision authenticated users into PostgreSQL automatically.
+- Restrict operations by attendee, organizer, admin, and venue-validation roles.
+- Apply Redis-backed token-bucket rate limiting to ticket purchases.
+- Expose Swagger UI and an OpenAPI document.
+- Report organizer totals for events, tickets sold, revenue, waitlists, and validations.
+
+## How it works
+
+```text
+Client
+  |
+  v
+Spring Security -> JWT role conversion -> local user provisioning
+  |
+  v
+REST controllers -> services -> Spring Data repositories -> PostgreSQL
+                       |                    |
+                       |                    +-> row locking for ticket inventory
+                       |
+                       +-> Redis token bucket
+                       +-> Razorpay order and webhook APIs
+                       +-> QR-code generation
+                       +-> local photo storage
+                       +-> RabbitMQ
+                              |-> waitlist processing
+                              +-> SMTP confirmation email
+```
+
+The ticket purchase lifecycle is deliberately asynchronous:
+
+1. An attendee requests a ticket.
+2. EventHub locks the ticket type, checks inventory and the sales window, and creates a `PENDING_PAYMENT` ticket.
+3. EventHub creates a Razorpay order and returns its ID, amount, currency, public key, and internal ticket ID.
+4. The frontend completes Razorpay Checkout.
+5. Razorpay calls the webhook endpoint with a signed event.
+6. EventHub verifies the signature, changes the ticket to `PURCHASED`, generates its QR code, and queues a confirmation email.
+7. A failed payment expires the reservation and queues waitlist processing.
 
 ## Technology stack
 
 | Area | Technology |
 | --- | --- |
 | Language | Java 21 |
-| Framework | Spring Boot 3 |
-| API | Spring Web / REST |
-| Security | Spring Security, OAuth2 Resource Server, JWT |
-| Database | PostgreSQL |
-| Persistence | Spring Data JPA, Hibernate |
+| Framework | Spring Boot 3.5 |
+| API | Spring Web MVC, Jakarta Validation |
+| Security | Spring Security, OAuth2 Client, OAuth2 Resource Server, JWT |
+| Identity | Keycloak; Google and GitHub OAuth2 client configuration |
+| Persistence | Spring Data JPA, Hibernate, PostgreSQL |
 | Cache / rate limiting | Redis |
-| API docs | springdoc-openapi / Swagger UI |
+| Messaging | RabbitMQ / Spring AMQP |
+| Payments | Razorpay Java SDK |
+| Email | Spring Mail / SMTP |
+| QR codes | ZXing |
 | Mapping | MapStruct |
-| QR generation | ZXing |
-| Build | Maven Wrapper |
+| API documentation | springdoc-openapi / Swagger UI |
+| Build and tests | Maven Wrapper, JUnit 5, Mockito, Spring Security Test |
 | Local infrastructure | Docker Compose |
-| Identity provider | Keycloak |
 
-## Architecture
-
-```text
-src/main/java/com/eventbook/EventHub
-├── Config/          # Security, Redis, JPA, QR-code, and OpenAPI configuration
-├── controller/      # REST endpoints
-├── domain/
-│   ├── DTOs/        # API request and response payloads
-│   ├── entity/      # JPA entities and enums
-│   └── models/      # Service-layer request models
-├── exceptions/      # Domain exceptions
-├── filters/         # User provisioning and rate limiting
-├── mappers/         # MapStruct DTO/entity mapping
-├── repositories/    # Spring Data repositories
-├── services/        # Business rules and workflows
-└── EventHubApplication.java
-```
-
-The request flow is:
+## Project structure
 
 ```text
-Client → Security filters → Controller → Service → Repository → PostgreSQL
-                              │              │
-                              │              └→ Redis (rate limiting / caching)
-                              └→ DTO mapper / standardized error response
+EventHub/
+├── docker-compose.yml
+├── pom.xml
+├── mvnw
+├── mvnw.cmd
+└── src/
+    ├── main/
+    │   ├── java/com/eventbook/EventHub/
+    │   │   ├── Config/          # Security, JWT, JPA, Redis, RabbitMQ and OpenAPI
+    │   │   ├── controller/      # REST endpoints and global exception handling
+    │   │   ├── domain/
+    │   │   │   ├── DTOs/        # API payloads
+    │   │   │   ├── entity/      # JPA entities and status enums
+    │   │   │   ├── events/      # RabbitMQ message payloads
+    │   │   │   └── models/      # Internal service request models
+    │   │   ├── exceptions/      # Domain-specific exceptions
+    │   │   ├── filters/         # User provisioning and purchase rate limiting
+    │   │   ├── mappers/         # MapStruct mappers
+    │   │   ├── messaging/       # RabbitMQ producer and consumers
+    │   │   ├── repositories/    # Spring Data repositories
+    │   │   ├── services/        # Interfaces and external integrations
+    │   │   └── services/impl/   # Business workflows
+    │   └── resources/
+    │       └── application.properties
+    └── test/                     # Context, controller, and service tests
 ```
 
-## Domain model
-
-- **User** — authenticated organizer, attendee, or staff member.
-- **Event** — has an organizer, schedule, venue, lifecycle status, and ticket types.
-- **TicketType** — a ticket tier such as General, VIP, or Early Bird, with price and available capacity.
-- **Ticket** — a purchased ticket owned by an attendee.
-- **QrCode** — a unique code generated for a ticket.
-- **TicketValidation** — an audit record for a QR or manual validation attempt.
-
-### Status values
-
-| Entity | Values |
-| --- | --- |
-| Event | `DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED` |
-| Ticket | `PURCHASED`, `CANCELLED` |
-| Ticket validation | `VALID`, `INVALID`, `EXPIRED` |
-| Validation method | `QR_SCAN`, `MANUAL` |
+Runtime photo uploads are written beneath `uploads/photos/{eventId}/` relative to the application working directory.
 
 ## Prerequisites
 
-- Java 21
-- Docker and Docker Compose
+- Java Development Kit 21
+- Docker Desktop or Docker Engine with Docker Compose
 - Git
-- A Keycloak realm named `event-ticket-platform` configured to issue JWTs
+- A Razorpay test account for the payment flow
+- An SMTP account or Gmail app password for confirmation emails
+- Optional: Google and GitHub OAuth application credentials for social login
 
-Maven is optional because the repository includes Maven Wrapper scripts.
+Maven does not need to be installed globally; the repository includes Maven Wrapper scripts.
 
 ## Getting started
 
@@ -119,47 +168,105 @@ git clone https://github.com/AyushRVerma/EventHub.git
 cd EventHub
 ```
 
-### 2. Start the local services
+### 2. Start the infrastructure
 
 ```bash
 docker compose up -d
 ```
 
-This starts the following development services:
+The compose stack contains:
 
-| Service | Address | Purpose |
-| --- | --- | --- |
-| PostgreSQL | `localhost:5432` | Primary application database |
-| Redis | `localhost:6379` | Rate-limit counter storage and cache support |
-| Adminer | `http://localhost:8888` | Database administration UI |
-| Keycloak | `http://localhost:9090` | Local identity provider |
+| Service | Address | Default credentials | Purpose |
+| --- | --- | --- | --- |
+| PostgreSQL | `localhost:5432` | `postgres` / `ayush` | Application database |
+| Redis | `localhost:6379` | None | Cache and purchase rate limiter |
+| RabbitMQ | `localhost:5672` | `guest` / `guest` | Application messaging |
+| RabbitMQ UI | `http://localhost:15672` | `guest` / `guest` | Queue administration |
+| Adminer | `http://localhost:8888` | Use PostgreSQL credentials | Database administration |
+| Keycloak | `http://localhost:9090` | `admin` / `admin` | Local identity provider |
 
-> The compose file contains development-only credentials. Use environment variables or a secrets manager before deploying anywhere other than local development.
+These credentials are for local development only.
 
-### 3. Configure Keycloak
+### 3. Initialize the database
 
-Create or import the `event-ticket-platform` realm, configure a client for this API, and ensure its JWT issuer matches:
+The committed configuration uses:
+
+```properties
+spring.jpa.hibernate.ddl-auto=validate
+```
+
+`validate` expects all database tables to exist, but this repository currently does not include Flyway, Liquibase, or SQL schema migrations. For a new local database, start the application once with Hibernate schema creation enabled:
+
+Windows PowerShell:
+
+```powershell
+$env:SPRING_JPA_HIBERNATE_DDL_AUTO = "update"
+```
+
+macOS / Linux:
+
+```bash
+export SPRING_JPA_HIBERNATE_DDL_AUTO=update
+```
+
+Use a versioned migration tool rather than Hibernate schema generation in production.
+
+### 4. Configure Keycloak
+
+1. Open `http://localhost:9090` and sign in to the administration console.
+2. Create a realm named `event-ticket-platform`.
+3. Create an OpenID Connect client for your frontend or API client.
+4. Add realm roles such as `ROLE_ATTENDEE`, `ROLE_ORGANIZER`, `ROLE_ADMIN`, and, if validation users are needed, `ROLE_STAFF`.
+5. Ensure access tokens include roles in `realm_access.roles`. Role names must start with `ROLE_`.
+6. Ensure each token's `sub` claim is a UUID and its `email` and `preferred_username` claims are present so automatic local provisioning can succeed.
+
+The JWT issuer is configured as:
 
 ```properties
 spring.security.oauth2.resourceserver.jwt.issuer-uri=http://localhost:9090/realms/event-ticket-platform
 ```
 
-The API expects organizer and attendee roles. Include the appropriate role in the access token used for each request.
+The registration service currently defaults its target realm to uppercase `EVENT-TICKET-PLATFORM`. Override it so registration and token validation use the same realm:
 
-### 4. Configure the application
+Windows PowerShell:
 
-The default development configuration is in `src/main/resources/application.properties`.
+```powershell
+$env:KEYCLOAK_REALM = "event-ticket-platform"
+```
 
-| Setting | Default |
-| --- | --- |
-| PostgreSQL URL | `jdbc:postgresql://localhost:5432/postgres` |
-| PostgreSQL user | `postgres` |
-| Redis host / port | `localhost:6379` |
-| JWT issuer | Keycloak on port `9090` |
+macOS / Linux:
 
-For a real environment, externalize database passwords, JWT issuer URLs, CORS origins, and all other deployment-specific values.
+```bash
+export KEYCLOAK_REALM=event-ticket-platform
+```
 
-### 5. Run the application
+### 5. Configure application secrets
+
+Set at least the payment and mail variables before exercising those features. PowerShell example:
+
+```powershell
+$env:JWT_SECRET = "replace-with-a-long-random-secret"
+$env:RAZORPAY_KEY_ID = "rzp_test_xxxxxxxxxx"
+$env:RAZORPAY_KEY_SECRET = "your-razorpay-secret"
+$env:RAZORPAY_WEBHOOK_SECRET = "your-webhook-secret"
+$env:MAIL_USERNAME = "your-address@gmail.com"
+$env:MAIL_PASSWORD = "your-gmail-app-password"
+```
+
+Bash example:
+
+```bash
+export JWT_SECRET='replace-with-a-long-random-secret'
+export RAZORPAY_KEY_ID='rzp_test_xxxxxxxxxx'
+export RAZORPAY_KEY_SECRET='your-razorpay-secret'
+export RAZORPAY_WEBHOOK_SECRET='your-webhook-secret'
+export MAIL_USERNAME='your-address@gmail.com'
+export MAIL_PASSWORD='your-gmail-app-password'
+```
+
+Never commit real credentials to `application.properties`.
+
+### 6. Run the API
 
 Windows:
 
@@ -173,128 +280,295 @@ macOS / Linux:
 ./mvnw spring-boot:run
 ```
 
-The API runs on `http://localhost:8080`.
+The API starts at `http://localhost:8080`.
 
-## API documentation
+Useful development URLs:
 
-After starting the application, open Swagger UI:
+- Swagger UI: `http://localhost:8080/swagger-ui/index.html`
+- OpenAPI JSON: `http://localhost:8080/v3/api-docs`
+- Keycloak: `http://localhost:9090`
+- RabbitMQ management: `http://localhost:15672`
+- Adminer: `http://localhost:8888`
 
-```text
-http://localhost:8080/swagger-ui/index.html
-```
+## Configuration
 
-Use the **Authorize** button to provide a JWT bearer token for protected endpoints.
+Spring Boot environment variables can override every property. Standard property-to-variable conversion uses uppercase names with dots and hyphens replaced by underscores.
 
-## API overview
-
-All request and response schemas are available in Swagger UI. UUID path parameters below are shown as `{id}`.
-
-### Public endpoints
-
-| Method | Endpoint | Description |
+| Environment variable | Default | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/published-events` | List published events; supports pagination. |
-| `GET` | `/api/v1/published-events?q={query}` | Search published events. |
-| `GET` | `/api/v1/published-events/{eventId}` | Get a published event and its details. |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/postgres` | PostgreSQL JDBC URL |
+| `SPRING_DATASOURCE_USERNAME` | `postgres` | Database user |
+| `SPRING_DATASOURCE_PASSWORD` | `ayush` | Database password |
+| `SPRING_JPA_HIBERNATE_DDL_AUTO` | `validate` | Hibernate schema action |
+| `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI` | Local Keycloak realm | Accepted JWT issuer |
+| `KEYCLOAK_SERVER_URL` | `http://localhost:9090` | Keycloak base URL used for registration |
+| `KEYCLOAK_ADMIN_USERNAME` | `admin` | Keycloak admin username |
+| `KEYCLOAK_ADMIN_PASSWORD` | `admin` | Keycloak admin password |
+| `KEYCLOAK_REALM` | `EVENT-TICKET-PLATFORM` | Keycloak registration target realm |
+| `JWT_SECRET` | Development fallback | Secret used for application-issued JWTs |
+| `GOOGLE_CLIENT_ID` | Placeholder | Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Placeholder | Google OAuth client secret |
+| `GITHUB_CLIENT_ID` | Placeholder | GitHub OAuth client ID |
+| `GITHUB_CLIENT_SECRET` | Placeholder | GitHub OAuth client secret |
+| `RAZORPAY_KEY_ID` | Placeholder | Public Razorpay key returned to the frontend |
+| `RAZORPAY_KEY_SECRET` | Placeholder | Razorpay API secret |
+| `RAZORPAY_WEBHOOK_SECRET` | Placeholder | HMAC webhook verification secret |
+| `SPRING_DATA_REDIS_HOST` | `localhost` | Redis host |
+| `SPRING_DATA_REDIS_PORT` | `6379` | Redis port |
+| `SPRING_RABBITMQ_HOST` | `localhost` | RabbitMQ host |
+| `SPRING_RABBITMQ_PORT` | `5672` | RabbitMQ AMQP port |
+| `SPRING_RABBITMQ_USERNAME` | `guest` | RabbitMQ user |
+| `SPRING_RABBITMQ_PASSWORD` | `guest` | RabbitMQ password |
+| `MAIL_USERNAME` | Placeholder Gmail address | SMTP username |
+| `MAIL_PASSWORD` | Placeholder app password | SMTP password |
 
-### Organizer event endpoints
+The mail client is configured for Gmail SMTP on port `587` with STARTTLS. Override the `SPRING_MAIL_*` properties to use another provider.
 
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `POST` | `/api/v1/events` | Create an event, including its initial ticket types. |
-| `GET` | `/api/v1/events` | List events owned by the authenticated organizer. |
-| `GET` | `/api/v1/events/{eventId}` | Get an organizer-owned event. |
-| `PUT` | `/api/v1/events/{eventId}` | Update event details and ticket types. |
-| `DELETE` | `/api/v1/events/{eventId}` | Delete an organizer-owned event. |
+## Authentication and roles
 
-### Attendee ticket endpoints
-
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `POST` | `/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets` | Purchase a ticket; requires the attendee role and is rate-limited. |
-| `GET` | `/api/v1/tickets` | List tickets owned by the authenticated user. |
-| `GET` | `/api/v1/tickets/{ticketId}` | Get one owned ticket. |
-| `GET` | `/api/v1/tickets/{ticketId}/qr-codes` | Download the ticket QR code as a PNG. |
-
-### Ticket validation endpoint
-
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `POST` | `/api/v1/ticket-validations` | Validate a ticket by QR code or manually. |
-
-Example validation request:
-
-```json
-{
-  "id": "11111111-1111-1111-1111-111111111111",
-  "method": "QR_SCAN"
-}
-```
-
-For manual validation, set `method` to `MANUAL` and provide a ticket ID. For QR validation, provide the QR code ID.
-
-### Example event creation request
-
-```json
-{
-  "name": "Spring Music Festival",
-  "start": "2026-12-05T18:00:00",
-  "end": "2026-12-05T23:30:00",
-  "venue": "City Arena",
-  "salesStart": "2026-10-01T00:00:00",
-  "salesEnd": "2026-12-04T23:59:59",
-  "status": "PUBLISHED",
-  "ticketTypes": [
-    {
-      "name": "General Admission",
-      "price": 999.0,
-      "description": "Standard entry",
-      "totalAvailable": 500
-    },
-    {
-      "name": "VIP",
-      "price": 2499.0,
-      "description": "Priority entry and VIP area access",
-      "totalAvailable": 50
-    }
-  ]
-}
-```
-
-## Authentication and authorization
-
-Protected routes require this header:
+Protected requests require:
 
 ```http
 Authorization: Bearer <access-token>
 ```
 
-- Public published-event endpoints do not require a token.
-- Event creation is restricted to users with the `ORGANIZER` role; organizer ownership is also enforced in the service layer for event operations.
-- Ticket purchase is restricted to users with the `ATTENDEE` role.
-- Other protected endpoints require an authenticated JWT.
+The JWT converter reads authorities from either:
 
-The API is stateless and CORS is configured for local frontend origins on ports `3000`, `5173`, and `5174`.
+- a top-level string-array claim named `roles`; values without `ROLE_` are prefixed automatically, or
+- Keycloak's `realm_access.roles`; only values already starting with `ROLE_` are accepted.
+
+| Authority | Main capabilities |
+| --- | --- |
+| `ROLE_ATTENDEE` | Purchase tickets and use authenticated attendee APIs |
+| `ROLE_ORGANIZER` | Create events and access organizer analytics |
+| `ROLE_ADMIN` | Organizer analytics, user-role updates, and validation access |
+| `ROLE_STAFF` | Ticket validation access in the security rules |
+
+Public registration accepts `ROLE_ATTENDEE` or `ROLE_ORGANIZER`. A request for `ROLE_ADMIN` is deliberately downgraded to attendee. Registration stores the selected role in PostgreSQL but does not assign the corresponding Keycloak realm role, so an administrator must assign or map that role in Keycloak before the user's token can authorize role-protected routes. The persisted `Role` enum currently contains attendee, organizer, and admin only; `ROLE_STAFF` exists in the HTTP security rules but not in that enum.
+
+### Route authorization summary
+
+- Swagger, OpenAPI, registration, Razorpay configuration, webhook, published-event reads, and event-photo reads are public.
+- `POST /api/v1/events` requires `ROLE_ORGANIZER`.
+- `/api/v1/organizer/**` accepts `ROLE_ORGANIZER` or `ROLE_ADMIN`.
+- Ticket validation accepts `ROLE_STAFF`, `ROLE_ORGANIZER`, or `ROLE_ADMIN`.
+- Ticket purchase requires `ROLE_ATTENDEE`.
+- Manual email dispatch requires `ROLE_ADMIN`.
+- All other routes require an authenticated token; services additionally enforce user and organizer ownership where implemented.
+
+## API reference
+
+All pageable endpoints accept Spring Data pagination parameters such as `page`, `size`, and `sort`. See Swagger UI for generated request and response schemas.
+
+### Public APIs
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/auth/register` | Create a Keycloak user and local user record |
+| `GET` | `/api/v1/published-events` | List published events; supports `q`, pagination, and sorting |
+| `GET` | `/api/v1/published-events/{eventId}` | Get a published event with ticket types |
+| `GET` | `/api/v1/config/razorpay-key` | Return the public Razorpay key ID |
+| `POST` | `/api/v1/webhooks/razorpay` | Receive and verify Razorpay payment events |
+| `GET` | `/api/v1/events/{eventId}/photos` | List event photo metadata |
+| `GET` | `/api/v1/events/photos/{photoId}` | Read an uploaded image |
+
+### Organizer event APIs
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/events` | Create an event with initial ticket types |
+| `GET` | `/api/v1/events` | List the authenticated organizer's events |
+| `GET` | `/api/v1/events/{eventId}` | Get an organizer-owned event |
+| `PUT` | `/api/v1/events/{eventId}` | Update an event and its ticket types |
+| `DELETE` | `/api/v1/events/{eventId}` | Delete an organizer-owned event |
+| `GET` | `/api/v1/organizer/analytics` | Get aggregate organizer metrics |
+
+### Ticket and waitlist APIs
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets` | Reserve a ticket and create a Razorpay order |
+| `POST` | `/api/v1/ticket-types/{ticketTypeId}/waitlist` | Join a ticket-type waitlist |
+| `GET` | `/api/v1/tickets` | List tickets owned by the current user |
+| `GET` | `/api/v1/tickets/{ticketId}` | Get an owned ticket |
+| `GET` | `/api/v1/tickets/{ticketId}/qr-codes` | Download an owned ticket's QR code as PNG |
+| `POST` | `/api/v1/tickets/{ticketId}/cancel` | Cancel an owned ticket and release inventory |
+| `POST` | `/api/v1/tickets/send-confirmation-email` | Send a confirmation email manually; admin only |
+
+### Photos, validation, and administration
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/events/{eventId}/photos` | Upload an authenticated user's event photo |
+| `POST` | `/api/v1/ticket-validations` | Validate a ticket manually or by QR-code ID |
+| `PUT` | `/api/v1/users/{userId}/role?role={role}` | Change a local user's role; admin only |
+
+## Example requests
+
+Set a convenience variable first:
+
+```bash
+API_URL=http://localhost:8080
+TOKEN='<access-token>'
+```
+
+### Register a user
+
+```bash
+curl -X POST "$API_URL/api/v1/auth/register" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Aarav Sharma",
+    "email": "aarav@example.com",
+    "password": "change-me",
+    "role": "ROLE_ATTENDEE"
+  }'
+```
+
+### Create an event
+
+```bash
+curl -X POST "$API_URL/api/v1/events" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Spring Music Festival",
+    "start": "2026-12-05T18:00:00",
+    "end": "2026-12-05T23:30:00",
+    "venue": "City Arena",
+    "salesStart": "2026-10-01T00:00:00",
+    "salesEnd": "2026-12-04T23:59:59",
+    "status": "PUBLISHED",
+    "ticketTypes": [
+      {
+        "name": "General Admission",
+        "price": 999.0,
+        "description": "Standard entry",
+        "totalAvailable": 500
+      },
+      {
+        "name": "VIP",
+        "price": 2499.0,
+        "description": "Priority entry and VIP area access",
+        "totalAvailable": 50
+      }
+    ]
+  }'
+```
+
+### Search published events
+
+```bash
+curl "$API_URL/api/v1/published-events?q=music&page=0&size=10&sort=start,asc"
+```
+
+### Start ticket checkout
+
+```bash
+curl -X POST \
+  "$API_URL/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Example response:
+
+```json
+{
+  "ticketId": "11111111-1111-1111-1111-111111111111",
+  "orderId": "order_RazorpayOrderId",
+  "amount": 99900,
+  "currency": "INR",
+  "keyId": "rzp_test_xxxxxxxxxx"
+}
+```
+
+`amount` is expressed in paise. The frontend should pass the returned order information to Razorpay Checkout; it must not mark the ticket as paid itself.
+
+### Join a waitlist
+
+```bash
+curl -X POST "$API_URL/api/v1/ticket-types/{ticketTypeId}/waitlist" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Validate a ticket
+
+For a manual check, `id` is the ticket ID:
+
+```bash
+curl -X POST "$API_URL/api/v1/ticket-validations" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "id": "11111111-1111-1111-1111-111111111111",
+    "method": "MANUAL"
+  }'
+```
+
+For a scan, set `method` to `QR_SCAN` and send the QR-code record ID.
+
+### Upload an event photo
+
+```bash
+curl -X POST "$API_URL/api/v1/events/{eventId}/photos" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "file=@/path/to/photo.jpg"
+```
+
+## Payment, messaging, and waitlist flow
+
+### Razorpay webhooks
+
+Configure Razorpay to send events to a publicly reachable version of:
+
+```text
+POST /api/v1/webhooks/razorpay
+```
+
+Subscribe to at least:
+
+- `payment.captured`
+- `order.paid`
+- `payment.failed`
+- `refund.processed`
+
+The handler requires the `X-Razorpay-Signature` header and checks it with `RAZORPAY_WEBHOOK_SECRET`.
+
+For local webhook development, expose port `8080` through a trusted tunneling tool and configure the resulting HTTPS URL in the Razorpay dashboard.
+
+### RabbitMQ topology
+
+| Resource | Name / routing key | Purpose |
+| --- | --- | --- |
+| Topic exchange | `eventhub.exchange` | Routes EventHub domain messages |
+| Durable queue | `waitlist.ticket.released.queue` | Processes freed ticket inventory |
+| Durable queue | `email.ticket.confirmation.queue` | Sends ticket confirmation email |
+| Routing key | `ticket.released` | Published after cancellation or payment failure |
+| Routing key | `ticket.purchased` | Published after payment confirmation |
+
+Ticket cancellation currently returns a message stating that a refund was initiated, but the cancellation service does not call Razorpay's refund API. Integrate a refund call before treating that message as a confirmed payment refund.
 
 ## Rate limiting
 
-Ticket purchases are protected by the `RateLimiterFilter`:
+The purchase endpoint uses a Redis-backed token bucket:
 
-- Scope: `POST /api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets`
-- Key: authenticated user and request path
-- Limit: 5 requests
-- Window: 60 seconds
-- Response when exceeded: `429 Too Many Requests`
+- Bucket capacity: 5 requests per authenticated user.
+- Refill rate: 1 token every 12 seconds.
+- Redis key lifetime after inactivity: 2 minutes.
+- Rejected response: `429 Too Many Requests` with `Retry-After: 12`.
+- Scope: only `POST /api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets`.
 
-## Error handling
+The bucket is shared across all ticket purchase paths for the same user.
 
-`GlobalExceptionHandler` maps business and validation failures into a consistent error response. Examples of handled domain errors include:
+## Event photos
 
-- Event, ticket, ticket type, QR code, and user not found
-- Event update failures and invalid event dates
-- Sold-out ticket types
-- Unauthorized organizer ticket purchase
-- QR code generation failures
+- Authenticated users can upload image MIME types.
+- The service limits each user to five photos per event.
+- Metadata is stored in PostgreSQL.
+- Image bytes are stored on the local filesystem under `uploads/photos/`.
+- Photo listing and viewing are public.
+
+For production, add file-size limits, validate file signatures in addition to MIME types, sanitize extensions, and move storage to durable object storage.
 
 ## Testing
 
@@ -312,20 +586,37 @@ macOS / Linux:
 ./mvnw test
 ```
 
-The current test suite includes application-context coverage plus event controller and event service tests.
+The repository includes an application-context test, MVC coverage for event retrieval, and unit tests for published-event lookup.
 
-## Suggested next steps
+The context test activates a `test` profile, but no `application-test.properties` is currently committed. If the context test attempts to connect to external infrastructure, add a test configuration using H2 and mocks or Testcontainers for PostgreSQL, Redis, RabbitMQ, and Keycloak-facing components.
 
-- Add a payment gateway and payment-state workflow before completing ticket purchases.
-- Send email confirmations with ticket and QR-code delivery.
-- Add CI/CD, environment profiles, and production secret management.
-- Expand authorization rules for venue staff and validation operations.
-- Add event analytics, cancellation/refund workflows, and seat selection.
-- Add integration tests with PostgreSQL, Redis, and Keycloak containers.
+## Current implementation notes
+
+These details are important when extending or deploying the project:
+
+- The default PostgreSQL password, Keycloak admin password, and application JWT fallback secret are development values and must be replaced.
+- CORS currently accepts every origin pattern while allowing credentials. Restrict it to trusted frontend origins before deployment.
+- Database schema management is set to `validate`, but versioned migrations are not included.
+- The registration service's default Keycloak realm name and the resource-server issuer realm differ by case; configure `KEYCLOAK_REALM` explicitly.
+- Registration and the admin role-update endpoint change the local PostgreSQL role only; they do not synchronize Keycloak realm-role assignments.
+- Local user provisioning requires a UUID JWT subject plus `email` and `preferred_username` claims.
+- `ROLE_STAFF` is referenced in security rules but is absent from the persisted `Role` enum.
+- Ticket cancellation does not yet execute a Razorpay refund.
+- Payment reservations do not have a scheduled expiry job; failed-payment webhooks are what release them.
+- Event photos use instance-local disk and are not suitable for ephemeral or horizontally scaled deployments without shared storage.
+- The included Compose services use floating `latest` image tags for PostgreSQL, Adminer, and Keycloak. Pin versions for reproducible environments.
+
+## Contributing
+
+1. Fork the repository and create a focused feature branch.
+2. Keep controllers thin and place business rules in services.
+3. Add or update tests for behavioral changes.
+4. Run `./mvnw test` (or `.\mvnw.cmd test` on Windows).
+5. Open a pull request describing the behavior, schema impact, configuration changes, and verification performed.
 
 ## Author
 
-**Ayush Raj Verma**
+Ayush Raj Verma
 
 - GitHub: [@AyushRVerma](https://github.com/AyushRVerma)
 - Repository: [AyushRVerma/EventHub](https://github.com/AyushRVerma/EventHub)
