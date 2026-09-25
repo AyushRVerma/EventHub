@@ -14,10 +14,12 @@ import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -31,6 +33,7 @@ import java.util.stream.Collectors;
 public class EventPhotoServiceImpl implements EventPhotoService {
 
     private static final int MAX_PHOTOS_PER_USER_PER_EVENT = 5;
+    private static final long MAX_PHOTO_BYTES = 1_048_576;
     private static final String UPLOAD_DIR = "uploads/photos/";
 
     private final EventPhotoRepository eventPhotoRepository;
@@ -43,10 +46,16 @@ public class EventPhotoServiceImpl implements EventPhotoService {
         if (file.isEmpty()) {
             throw new IllegalArgumentException("Uploaded file is empty");
         }
+        if (file.getSize() > MAX_PHOTO_BYTES) {
+            throw new IllegalArgumentException("Photo must be 1 MB or smaller");
+        }
 
         String contentType = file.getContentType();
-        if (contentType == null || !contentType.startsWith("image/")) {
-            throw new IllegalArgumentException("Only image files (JPEG, PNG, WEBP) are allowed");
+        String fileExtension;
+        try {
+            fileExtension = verifiedImageExtension(file, contentType);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Could not inspect uploaded photo", e);
         }
 
         Event event = eventRepository.findById(eventId).orElseThrow(() ->
@@ -65,19 +74,15 @@ public class EventPhotoServiceImpl implements EventPhotoService {
 
         try {
             // Ensure directory exists
-            String eventDir = UPLOAD_DIR + eventId;
-            File dir = new File(eventDir);
-            if (!dir.exists()) {
-                dir.mkdirs();
-            }
+            Path eventDir = Paths.get(UPLOAD_DIR, eventId.toString());
+            Files.createDirectories(eventDir);
 
             String originalFilename = file.getOriginalFilename();
-            String fileExtension = originalFilename != null && originalFilename.contains(".") ?
-                    originalFilename.substring(originalFilename.lastIndexOf(".")) : ".jpg";
-
             String newFileName = UUID.randomUUID() + fileExtension;
-            Path filePath = Paths.get(eventDir, newFileName);
-            Files.write(filePath, file.getBytes());
+            Path filePath = eventDir.resolve(newFileName);
+            try (InputStream input = file.getInputStream()) {
+                Files.copy(input, filePath);
+            }
 
             EventPhoto photo = EventPhoto.builder()
                     .event(event)
@@ -109,15 +114,15 @@ public class EventPhotoServiceImpl implements EventPhotoService {
     }
 
     @Override
-    public byte[] getPhotoBytes(UUID photoId) {
+    public Resource getPhotoResource(UUID photoId) {
         EventPhoto photo = eventPhotoRepository.findById(photoId).orElseThrow(() ->
                 new IllegalArgumentException("Photo not found with id: " + photoId)
         );
-        try {
-            return Files.readAllBytes(Paths.get(photo.getStoragePath()));
-        } catch (IOException e) {
-            throw new RuntimeException("Could not read photo file: " + e.getMessage());
+        Resource resource = new FileSystemResource(photo.getStoragePath());
+        if (!resource.isReadable()) {
+            throw new IllegalArgumentException("Photo file is unavailable: " + photoId);
         }
+        return resource;
     }
 
     @Override
@@ -125,7 +130,42 @@ public class EventPhotoServiceImpl implements EventPhotoService {
         EventPhoto photo = eventPhotoRepository.findById(photoId).orElseThrow(() ->
                 new IllegalArgumentException("Photo not found with id: " + photoId)
         );
-        return photo.getFileType();
+        String contentType = photo.getFileType();
+        if (!"image/jpeg".equals(contentType)
+                && !"image/png".equals(contentType)
+                && !"image/webp".equals(contentType)) {
+            throw new IllegalArgumentException("Unsupported stored photo type");
+        }
+        return contentType;
+    }
+
+    private String verifiedImageExtension(MultipartFile file, String contentType) throws IOException {
+        byte[] header;
+        try (InputStream input = file.getInputStream()) {
+            header = input.readNBytes(12);
+        }
+        if ("image/jpeg".equals(contentType)
+                && header.length >= 3
+                && (header[0] & 0xff) == 0xff
+                && (header[1] & 0xff) == 0xd8
+                && (header[2] & 0xff) == 0xff) {
+            return ".jpg";
+        }
+        if ("image/png".equals(contentType)
+                && header.length >= 8
+                && (header[0] & 0xff) == 0x89
+                && header[1] == 'P' && header[2] == 'N' && header[3] == 'G'
+                && (header[4] & 0xff) == 0x0d && (header[5] & 0xff) == 0x0a
+                && (header[6] & 0xff) == 0x1a && (header[7] & 0xff) == 0x0a) {
+            return ".png";
+        }
+        if ("image/webp".equals(contentType)
+                && header.length >= 12
+                && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P') {
+            return ".webp";
+        }
+        throw new IllegalArgumentException("Only JPEG, PNG, or WEBP photos are allowed");
     }
 
     private EventPhotoResponseDto mapToDto(EventPhoto photo) {

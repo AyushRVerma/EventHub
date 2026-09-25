@@ -43,7 +43,8 @@ public class WaitlistServiceImpl implements WaitlistService {
 
         int reservedCount = ticketRepository.countByTicketTypeIdAndStatusIn(
                 ticketTypeId,
-                EnumSet.of(TicketStatusEnum.PENDING_PAYMENT, TicketStatusEnum.PURCHASED));
+                EnumSet.of(TicketStatusEnum.PENDING_PAYMENT, TicketStatusEnum.PURCHASED,
+                        TicketStatusEnum.REFUND_PENDING));
         if (reservedCount < ticketType.getTotalAvailable()) {
             throw new IllegalStateException("Tickets are still available. You do not need to join the waitlist.");
         }

@@ -75,7 +75,7 @@ Spring Security -> JWT role conversion -> local user provisioning
   v
 REST controllers -> services -> Spring Data repositories -> PostgreSQL
                        |                    |
-                       |                    +-> row locking for ticket inventory
+                       |                    +-> atomic ticket inventory updates
                        |
                        +-> Redis token bucket
                        +-> Razorpay order and webhook APIs
@@ -89,7 +89,7 @@ REST controllers -> services -> Spring Data repositories -> PostgreSQL
 The ticket purchase lifecycle is deliberately asynchronous:
 
 1. An attendee requests a ticket.
-2. EventHub locks the ticket type, checks inventory and the sales window, and creates a `PENDING_PAYMENT` ticket.
+2. EventHub atomically decrements inventory and creates a `PENDING_PAYMENT` reservation with a 15-minute expiry and a snapshot of the checkout amount.
 3. EventHub creates a Razorpay order and returns its ID, amount, currency, public key, and internal ticket ID.
 4. The frontend completes Razorpay Checkout.
 5. Razorpay calls the webhook endpoint with a signed event.
@@ -103,8 +103,8 @@ The ticket purchase lifecycle is deliberately asynchronous:
 | Language | Java 21 |
 | Framework | Spring Boot 3.5 |
 | API | Spring Web MVC, Jakarta Validation |
-| Security | Spring Security, OAuth2 Client, OAuth2 Resource Server, JWT |
-| Identity | Keycloak; Google and GitHub OAuth2 client configuration |
+| Security | Spring Security, OAuth2 Resource Server, JWT |
+| Identity | Keycloak |
 | Persistence | Spring Data JPA, Hibernate, PostgreSQL |
 | Cache / rate limiting | Redis |
 | Messaging | RabbitMQ / Spring AMQP |
@@ -155,7 +155,6 @@ Runtime photo uploads are written beneath `uploads/photos/{eventId}/` relative t
 - Git
 - A Razorpay test account for the payment flow
 - An SMTP account or Gmail app password for confirmation emails
-- Optional: Google and GitHub OAuth application credentials for social login
 
 Maven does not need to be installed globally; the repository includes Maven Wrapper scripts.
 
@@ -189,27 +188,13 @@ These credentials are for local development only.
 
 ### 3. Initialize the database
 
-The committed configuration uses:
+The committed configuration uses Flyway migrations followed by Hibernate validation:
 
 ```properties
 spring.jpa.hibernate.ddl-auto=validate
 ```
 
-`validate` expects all database tables to exist, but this repository currently does not include Flyway, Liquibase, or SQL schema migrations. For a new local database, start the application once with Hibernate schema creation enabled:
-
-Windows PowerShell:
-
-```powershell
-$env:SPRING_JPA_HIBERNATE_DDL_AUTO = "update"
-```
-
-macOS / Linux:
-
-```bash
-export SPRING_JPA_HIBERNATE_DDL_AUTO=update
-```
-
-Use a versioned migration tool rather than Hibernate schema generation in production.
+On startup, Flyway applies scripts from `src/main/resources/db/migration`. It initializes a clean database and can baseline the existing development schema at version `0` before applying the first migration. Keep `ddl-auto=validate`; add a new migration for every future schema change.
 
 ### 4. Configure Keycloak
 
@@ -245,7 +230,6 @@ export KEYCLOAK_REALM=event-ticket-platform
 Set at least the payment and mail variables before exercising those features. PowerShell example:
 
 ```powershell
-$env:JWT_SECRET = "replace-with-a-long-random-secret"
 $env:RAZORPAY_KEY_ID = "rzp_test_xxxxxxxxxx"
 $env:RAZORPAY_KEY_SECRET = "your-razorpay-secret"
 $env:RAZORPAY_WEBHOOK_SECRET = "your-webhook-secret"
@@ -256,7 +240,6 @@ $env:MAIL_PASSWORD = "your-gmail-app-password"
 Bash example:
 
 ```bash
-export JWT_SECRET='replace-with-a-long-random-secret'
 export RAZORPAY_KEY_ID='rzp_test_xxxxxxxxxx'
 export RAZORPAY_KEY_SECRET='your-razorpay-secret'
 export RAZORPAY_WEBHOOK_SECRET='your-webhook-secret'
@@ -290,6 +273,39 @@ Useful development URLs:
 - RabbitMQ management: `http://localhost:15672`
 - Adminer: `http://localhost:8888`
 
+### 7. Run the frontend
+
+The React application lives in `frontend/` and uses the API at `/api/v1` through Vite's local proxy.
+
+```powershell
+cd frontend
+Copy-Item .env.example .env
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. The default Keycloak client is `eventhub-frontend`; its redirect URLs must include `http://localhost:5173/*` and its web origin must include `http://localhost:5173`.
+
+Frontend environment variables are documented in `frontend/.env.example`. Set `VITE_API_URL`, `VITE_KEYCLOAK_URL`, `VITE_KEYCLOAK_REALM`, and `VITE_KEYCLOAK_CLIENT_ID` before building when the services are hosted at different public URLs.
+
+## Production deployment
+
+`compose.production.yml` packages the React/Nginx frontend, Spring Boot API, PostgreSQL, Redis, RabbitMQ, and Keycloak. It also imports a ready-to-use realm containing the frontend client and all four application roles.
+
+1. Copy `.env.production.example` to `.env.production`.
+2. Replace every placeholder password and payment/mail secret.
+3. Set `PUBLIC_FRONTEND_URL` and `PUBLIC_KEYCLOAK_URL` to the externally reachable HTTPS origins before building.
+4. Add those production origins to `deployment/keycloak/event-ticket-platform-realm.json` under `redirectUris` and `webOrigins`.
+5. Start the stack:
+
+```bash
+docker compose --env-file .env.production -f compose.production.yml up -d --build
+```
+
+The frontend is available on port `3000` and proxies `/api/*` to the backend, so production does not need a separate browser-visible API origin. Event photos are stored in a named volume. Terminate TLS at a reverse proxy or load balancer and route the frontend and Keycloak public origins to ports `3000` and `9090` respectively.
+
+For Razorpay, configure the signed webhook URL as `https://<frontend-origin>/api/v1/webhooks/razorpay`. Keycloak imports the realm only when it does not already exist; delete or migrate an existing development realm deliberately rather than expecting import to overwrite it.
+
 ## Configuration
 
 Spring Boot environment variables can override every property. Standard property-to-variable conversion uses uppercase names with dots and hyphens replaced by underscores.
@@ -305,11 +321,6 @@ Spring Boot environment variables can override every property. Standard property
 | `KEYCLOAK_ADMIN_USERNAME` | `admin` | Keycloak admin username |
 | `KEYCLOAK_ADMIN_PASSWORD` | `admin` | Keycloak admin password |
 | `KEYCLOAK_REALM` | `EVENT-TICKET-PLATFORM` | Keycloak registration target realm |
-| `JWT_SECRET` | Development fallback | Secret used for application-issued JWTs |
-| `GOOGLE_CLIENT_ID` | Placeholder | Google OAuth client ID |
-| `GOOGLE_CLIENT_SECRET` | Placeholder | Google OAuth client secret |
-| `GITHUB_CLIENT_ID` | Placeholder | GitHub OAuth client ID |
-| `GITHUB_CLIENT_SECRET` | Placeholder | GitHub OAuth client secret |
 | `RAZORPAY_KEY_ID` | Placeholder | Public Razorpay key returned to the frontend |
 | `RAZORPAY_KEY_SECRET` | Placeholder | Razorpay API secret |
 | `RAZORPAY_WEBHOOK_SECRET` | Placeholder | HMAC webhook verification secret |
@@ -344,7 +355,7 @@ The JWT converter reads authorities from either:
 | `ROLE_ADMIN` | Organizer analytics, user-role updates, and validation access |
 | `ROLE_STAFF` | Ticket validation access in the security rules |
 
-Public registration accepts `ROLE_ATTENDEE` or `ROLE_ORGANIZER`. A request for `ROLE_ADMIN` is deliberately downgraded to attendee. Registration stores the selected role in PostgreSQL but does not assign the corresponding Keycloak realm role, so an administrator must assign or map that role in Keycloak before the user's token can authorize role-protected routes. The persisted `Role` enum currently contains attendee, organizer, and admin only; `ROLE_STAFF` exists in the HTTP security rules but not in that enum.
+Public registration accepts `ROLE_ATTENDEE` or `ROLE_ORGANIZER`. A request for `ROLE_ADMIN` is deliberately downgraded to attendee. Registration stores the selected role locally and assigns the matching Keycloak realm role. The persisted `Role` enum currently contains attendee, organizer, and admin only; `ROLE_STAFF` exists in the HTTP security rules but not in that enum.
 
 ### Route authorization summary
 
@@ -353,7 +364,6 @@ Public registration accepts `ROLE_ATTENDEE` or `ROLE_ORGANIZER`. A request for `
 - `/api/v1/organizer/**` accepts `ROLE_ORGANIZER` or `ROLE_ADMIN`.
 - Ticket validation accepts `ROLE_STAFF`, `ROLE_ORGANIZER`, or `ROLE_ADMIN`.
 - Ticket purchase requires `ROLE_ATTENDEE`.
-- Manual email dispatch requires `ROLE_ADMIN`.
 - All other routes require an authenticated token; services additionally enforce user and organizer ownership where implemented.
 
 ## API reference
@@ -387,13 +397,12 @@ All pageable endpoints accept Spring Data pagination parameters such as `page`, 
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `POST` | `/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets` | Reserve a ticket and create a Razorpay order |
+| `POST` | `/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets` | Atomically reserve a ticket and create a Razorpay order; requires `Idempotency-Key` |
 | `POST` | `/api/v1/ticket-types/{ticketTypeId}/waitlist` | Join a ticket-type waitlist |
 | `GET` | `/api/v1/tickets` | List tickets owned by the current user |
 | `GET` | `/api/v1/tickets/{ticketId}` | Get an owned ticket |
 | `GET` | `/api/v1/tickets/{ticketId}/qr-codes` | Download an owned ticket's QR code as PNG |
 | `POST` | `/api/v1/tickets/{ticketId}/cancel` | Cancel an owned ticket and release inventory |
-| `POST` | `/api/v1/tickets/send-confirmation-email` | Send a confirmation email manually; admin only |
 
 ### Photos, validation, and administration
 
@@ -467,7 +476,8 @@ curl "$API_URL/api/v1/published-events?q=music&page=0&size=10&sort=start,asc"
 ```bash
 curl -X POST \
   "$API_URL/api/v1/events/{eventId}/ticket-types/{ticketTypeId}/tickets" \
-  -H "Authorization: Bearer $TOKEN"
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: checkout-123"
 ```
 
 Example response:
@@ -482,7 +492,7 @@ Example response:
 }
 ```
 
-`amount` is expressed in paise. The frontend should pass the returned order information to Razorpay Checkout; it must not mark the ticket as paid itself.
+`amount` is expressed in paise. Reuse the same `Idempotency-Key` when retrying the same checkout operation; using it for a different ticket type returns `409 Conflict`. Each new checkout needs a new key. The frontend should pass the returned order information to Razorpay Checkout; it must not mark the ticket as paid itself.
 
 ### Join a waitlist
 
@@ -546,7 +556,9 @@ For local webhook development, expose port `8080` through a trusted tunneling to
 | Routing key | `ticket.released` | Published after cancellation or payment failure |
 | Routing key | `ticket.purchased` | Published after payment confirmation |
 
-Ticket cancellation currently returns a message stating that a refund was initiated, but the cancellation service does not call Razorpay's refund API. Integrate a refund call before treating that message as a confirmed payment refund.
+Purchased-ticket cancellation initiates a Razorpay refund and moves the ticket to `REFUND_PENDING`. Inventory is released only after the signed `refund.processed` webhook confirms the refund. RabbitMQ notifications are persisted in the database outbox before asynchronous delivery.
+
+Email delivery runs inside the RabbitMQ listener call. If SMTP delivery fails, the listener throws so RabbitMQ can redeliver the message; successful listener completion happens only after the mail sender returns.
 
 ## Rate limiting
 
@@ -588,21 +600,19 @@ macOS / Linux:
 
 The repository includes an application-context test, MVC coverage for event retrieval, and unit tests for published-event lookup.
 
-The context test activates a `test` profile, but no `application-test.properties` is currently committed. If the context test attempts to connect to external infrastructure, add a test configuration using H2 and mocks or Testcontainers for PostgreSQL, Redis, RabbitMQ, and Keycloak-facing components.
+The context test activates the committed `application-test.properties` profile and uses an in-memory H2 database with RabbitMQ listeners disabled.
 
 ## Current implementation notes
 
 These details are important when extending or deploying the project:
 
-- The default PostgreSQL password, Keycloak admin password, and application JWT fallback secret are development values and must be replaced.
+- The default PostgreSQL and Keycloak admin passwords are development values and must be replaced.
 - CORS currently accepts every origin pattern while allowing credentials. Restrict it to trusted frontend origins before deployment.
-- Database schema management is set to `validate`, but versioned migrations are not included.
-- The registration service's default Keycloak realm name and the resource-server issuer realm differ by case; configure `KEYCLOAK_REALM` explicitly.
-- Registration and the admin role-update endpoint change the local PostgreSQL role only; they do not synchronize Keycloak realm-role assignments.
+- Database schema changes are managed by Flyway and Hibernate runs in `validate` mode.
+- The admin role-update endpoint changes the local PostgreSQL role only; it does not synchronize Keycloak realm-role assignments.
 - Local user provisioning requires a UUID JWT subject plus `email` and `preferred_username` claims.
 - `ROLE_STAFF` is referenced in security rules but is absent from the persisted `Role` enum.
-- Ticket cancellation does not yet execute a Razorpay refund.
-- Payment reservations do not have a scheduled expiry job; failed-payment webhooks are what release them.
+- Pending payment reservations expire after 15 minutes by default; the timeout and scan interval are configurable.
 - Event photos use instance-local disk and are not suitable for ephemeral or horizontally scaled deployments without shared storage.
 - The included Compose services use floating `latest` image tags for PostgreSQL, Adminer, and Keycloak. Pin versions for reproducible environments.
 

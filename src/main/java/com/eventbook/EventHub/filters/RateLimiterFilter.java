@@ -90,6 +90,9 @@ public class RateLimiterFilter extends OncePerRequestFilter {
             return 1
             """;
 
+    private static final DefaultRedisScript<Long> TOKEN_BUCKET_REDIS_SCRIPT =
+            new DefaultRedisScript<>(TOKEN_BUCKET_SCRIPT, Long.class);
+
     @Override
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException{
@@ -111,12 +114,13 @@ public class RateLimiterFilter extends OncePerRequestFilter {
         }
 
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        String userId = "anonymous";
-
-
-        if(authentication != null && authentication.getPrincipal() instanceof Jwt jwt){
-            userId = jwt.getSubject();
+        if (authentication == null || !(authentication.getPrincipal() instanceof Jwt jwt)) {
+            // Authorization later in the security chain rejects unauthenticated purchases.
+            // Do not let them consume a shared anonymous bucket.
+            filterChain.doFilter(request, response);
+            return;
         }
+        String userId = jwt.getSubject();
 
         /*
          * One bucket per user.
@@ -126,10 +130,8 @@ public class RateLimiterFilter extends OncePerRequestFilter {
          */
         String bucketKey = "token_bucket:" + userId;
 
-        DefaultRedisScript<Long> script = new DefaultRedisScript<>(TOKEN_BUCKET_SCRIPT, Long.class);
-
         Long allowed = redisTemplate.execute(
-                script,
+                TOKEN_BUCKET_REDIS_SCRIPT,
                 Collections.singletonList(bucketKey),
                 String.valueOf(MAX_TOKENS),
                 String.valueOf(REFILL_RATE_PER_MILLISECOND),

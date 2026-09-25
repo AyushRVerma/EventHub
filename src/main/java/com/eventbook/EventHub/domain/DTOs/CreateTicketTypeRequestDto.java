@@ -28,5 +28,7 @@ public class CreateTicketTypeRequestDto {
     private String description;
 
     @Schema(description = "Total number of tickets available in this category", example = "150", requiredMode = Schema.RequiredMode.REQUIRED)
+    @NotNull(message = "Total ticket capacity is required")
+    @Positive(message = "Total ticket capacity must be greater than zero")
     private Integer totalAvailable;
 }

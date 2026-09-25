@@ -2,6 +2,8 @@ package com.eventbook.EventHub.Config;
 
 import com.eventbook.EventHub.filters.RateLimiterFilter;
 import com.eventbook.EventHub.filters.UserProvisioningFilter;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -16,6 +18,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
+import java.util.Arrays;
 
 
 @Configuration
@@ -23,12 +26,19 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
+    public FilterRegistrationBean<RateLimiterFilter> rateLimiterFilterRegistration(
+            RateLimiterFilter rateLimiterFilter) {
+        FilterRegistrationBean<RateLimiterFilter> registration = new FilterRegistrationBean<>(rateLimiterFilter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
     public SecurityFilterChain filterChain(
             HttpSecurity http,
             UserProvisioningFilter userProvisioningFilter,
             JwtAuthenticationConverter jwtAuthenticationConverter,
-            RateLimiterFilter rateLimiterFilter,
-            OAuth2AuthenticationSuccessHandler oAuth2AuthenticationSuccessHandler) throws Exception {
+            RateLimiterFilter rateLimiterFilter) throws Exception {
 
         http
                 .cors(Customizer.withDefaults())
@@ -42,17 +52,17 @@ public class SecurityConfig {
                                         .requestMatchers(HttpMethod.GET, "/api/v1/published-events", "/api/v1/published-events/**").permitAll()
                                         .requestMatchers(HttpMethod.GET, "/api/v1/events/*/photos", "/api/v1/events/photos/*").permitAll()
                                         .requestMatchers("/api/v1/events").hasRole("ORGANIZER")
+                                        .requestMatchers(HttpMethod.GET, "/api/v1/events/*").hasRole("ORGANIZER")
+                                        .requestMatchers(HttpMethod.PUT, "/api/v1/events/*").hasRole("ORGANIZER")
+                                        .requestMatchers(HttpMethod.DELETE, "/api/v1/events/*").hasRole("ORGANIZER")
                                         .requestMatchers("/api/v1/organizer/**").hasAnyRole("ORGANIZER", "ADMIN")
                                         .requestMatchers("/api/v1/ticket-validations/**")
                                         .hasAnyRole("STAFF", "ORGANIZER", "ADMIN")
                                         .requestMatchers(HttpMethod.POST, "/api/v1/events/*/ticket-types/*/tickets").hasRole("ATTENDEE")
-                                        .requestMatchers(HttpMethod.POST, "/api/v1/tickets/send-confirmation-email").hasRole("ADMIN")
                                         .anyRequest().authenticated())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .oauth2Login(oauth2 ->
-                        oauth2.successHandler(oAuth2AuthenticationSuccessHandler))
                 .oauth2ResourceServer(oauth2 ->
                         oauth2.jwt(
 //                                Customizer.withDefaults()
@@ -66,14 +76,17 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource() {
+    public CorsConfigurationSource corsConfigurationSource(
+            @Value("${app.cors.allowed-origins:http://localhost:5173}") String allowedOrigins) {
         CorsConfiguration configuration = new CorsConfiguration();
 
-        // Allow any localhost origin dynamically (5173, 5174, 5175, etc.)
-        configuration.setAllowedOriginPatterns(List.of("*"));
+        configuration.setAllowedOrigins(Arrays.stream(allowedOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .toList());
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
         configuration.setAllowedHeaders(List.of("*"));
-        configuration.setExposedHeaders(List.of("*"));
+        configuration.setExposedHeaders(List.of("Location"));
         configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

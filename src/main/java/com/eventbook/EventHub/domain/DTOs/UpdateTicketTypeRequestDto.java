@@ -31,5 +31,7 @@ public class UpdateTicketTypeRequestDto {
     @Schema(description = "Description of the ticket inclusions", example = "Elevated seating area + private bar access + food voucher")
     private String description;
     @Schema(description = "Total capacity of tickets to be made available", example = "350")
+    @NotNull(message = "Total ticket capacity is required")
+    @jakarta.validation.constraints.Positive(message = "Total ticket capacity must be greater than zero")
     private Integer totalAvailable;
 }

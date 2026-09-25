@@ -2,6 +2,7 @@ package com.eventbook.EventHub.controller;
 
 import com.eventbook.EventHub.domain.DTOs.EventPhotoResponseDto;
 import com.eventbook.EventHub.services.EventPhotoService;
+import org.springframework.core.io.Resource;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -42,12 +43,12 @@ public class EventPhotoController {
     }
 
     @GetMapping("/photos/{photoId}")
-    public ResponseEntity<byte[]> viewPhoto(@PathVariable UUID photoId) {
-        byte[] imageBytes = eventPhotoService.getPhotoBytes(photoId);
+    public ResponseEntity<Resource> viewPhoto(@PathVariable UUID photoId) {
+        Resource image = eventPhotoService.getPhotoResource(photoId);
         String contentType = eventPhotoService.getPhotoContentType(photoId);
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(contentType));
-        return ResponseEntity.ok().headers(headers).body(imageBytes);
+        return ResponseEntity.ok().headers(headers).body(image);
     }
 }

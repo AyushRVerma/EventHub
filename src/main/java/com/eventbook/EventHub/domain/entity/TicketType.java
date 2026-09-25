@@ -35,8 +35,15 @@ public class TicketType {
     @Column(name="description")
     private String description;
 
-    @Column(name="total_available")
+    @Column(name="total_available", nullable = false)
     private Integer totalAvailable;
+
+    @Column(name = "available_quantity", nullable = false)
+    private Integer availableQuantity;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private long version;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name="event_id")

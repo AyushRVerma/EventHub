@@ -6,6 +6,6 @@ import java.util.UUID;
 
 public interface TicketValidationService {
 
-    TicketValidation validateTicketByQrCode(UUID qrCodeId);
-    TicketValidation validateTicketByManually(UUID ticketId);
+    TicketValidation validateTicketByQrCode(UUID qrCodeId, UUID validatorId, boolean admin);
+    TicketValidation validateTicketByManually(UUID ticketId, UUID validatorId, boolean admin);
 }

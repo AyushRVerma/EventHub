@@ -4,6 +4,7 @@ import com.eventbook.EventHub.domain.DTOs.RegisterRequestDto;
 import com.eventbook.EventHub.domain.entity.AuthProvider;
 import com.eventbook.EventHub.domain.entity.Role;
 import com.eventbook.EventHub.domain.entity.User;
+import com.eventbook.EventHub.exceptions.UserAlreadyExistsException;
 import com.eventbook.EventHub.repositories.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,9 +16,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClientException;
 
+import java.net.URI;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.Arrays;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -25,7 +33,11 @@ import java.util.Optional;
 public class KeycloakAdminService {
 
     private final UserRepository userRepository;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
+
+    private static final Set<String> APPLICATION_ROLES = Arrays.stream(Role.values())
+            .map(Role::name)
+            .collect(Collectors.toUnmodifiableSet());
 
     @Value("${keycloak.server-url:http://localhost:9090}")
     private String serverUrl;
@@ -36,35 +48,35 @@ public class KeycloakAdminService {
     @Value("${keycloak.admin.password:admin}")
     private String adminPassword;
 
-    @Value("${keycloak.realm:EVENT-TICKET-PLATFORM}")
+    @Value("${keycloak.realm:event-ticket-platform}")
     private String targetRealm;
 
     public User registerUser(RegisterRequestDto dto) {
         // Prevent registering as ADMIN directly via public registration
         Role selectedRole = dto.getRole();
-        if (selectedRole == Role.ROLE_ADMIN) {
+        if (selectedRole == Role.ROLE_ADMIN || selectedRole == Role.ROLE_STAFF) {
             selectedRole = Role.ROLE_ATTENDEE;
+        }
+        if (userRepository.findByEmail(dto.getEmail()).isPresent()) {
+            throw new UserAlreadyExistsException("Email is already registered");
         }
 
         // 1. Obtain Admin Access Token from Keycloak
         String adminToken = getAdminAccessToken();
+        if (adminToken == null) {
+            throw new IllegalStateException("Unable to authenticate with Keycloak admin API");
+        }
 
         // 2. Create User in Keycloak target realm
         String userId = createUserInKeycloak(adminToken, dto);
 
         // 3. Set User Password in Keycloak
         setUserPasswordInKeycloak(adminToken, userId, dto.getPassword());
+        assignRealmRole(adminToken, userId, selectedRole);
 
         // 4. Save/Provision User in local PostgreSQL Database
-        Optional<User> existingUser = userRepository.findByEmail(dto.getEmail());
-        if (existingUser.isPresent()) {
-            User user = existingUser.get();
-            user.setRole(selectedRole);
-            user.setProviderId(userId);
-            return userRepository.save(user);
-        }
-
         User newUser = new User();
+        newUser.setId(UUID.fromString(userId));
         newUser.setName(dto.getName());
         newUser.setEmail(dto.getEmail());
         newUser.setRole(selectedRole);
@@ -73,6 +85,93 @@ public class KeycloakAdminService {
 
         log.info("Registered new user {} with role {} via Keycloak Admin API", dto.getEmail(), selectedRole);
         return userRepository.save(newUser);
+    }
+
+    public Optional<User> updateUserRole(UUID userId, Role newRole) {
+        Optional<User> existing = userRepository.findById(userId);
+        if (existing.isEmpty()) {
+            return Optional.empty();
+        }
+        Role originalRole = existing.get().getRole();
+
+        String adminToken = getAdminAccessToken();
+        if (adminToken == null) {
+            throw new IllegalStateException("Unable to authenticate with Keycloak admin API");
+        }
+
+        String mappingUrl = serverUrl + "/admin/realms/" + targetRealm
+                + "/users/" + userId + "/role-mappings/realm";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(adminToken);
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        ResponseEntity<String> currentResponse = restTemplate.exchange(
+                mappingUrl, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        JSONArray currentRoles = new JSONArray(currentResponse.getBody() == null
+                ? "[]" : currentResponse.getBody());
+        JSONArray rolesToRemove = new JSONArray();
+        boolean targetAlreadyAssigned = false;
+        for (int i = 0; i < currentRoles.length(); i++) {
+            JSONObject currentRole = currentRoles.getJSONObject(i);
+            String name = currentRole.getString("name");
+            if (name.equals(newRole.name())) {
+                targetAlreadyAssigned = true;
+            } else if (APPLICATION_ROLES.contains(name)) {
+                rolesToRemove.put(currentRole);
+            }
+        }
+
+        JSONObject targetRole = null;
+        if (!targetAlreadyAssigned) {
+            String roleUrl = serverUrl + "/admin/realms/" + targetRealm
+                    + "/roles/" + newRole.name();
+            ResponseEntity<String> targetResponse = restTemplate.exchange(
+                    roleUrl, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            if (targetResponse.getBody() == null) {
+                throw new IllegalStateException("Keycloak realm role not found: " + newRole.name());
+            }
+            targetRole = new JSONObject(targetResponse.getBody());
+        }
+
+        boolean oldRoleRemovalAttempted = false;
+        boolean targetAssignmentAttempted = false;
+        try {
+            if (!rolesToRemove.isEmpty()) {
+                oldRoleRemovalAttempted = true;
+                restTemplate.exchange(mappingUrl, HttpMethod.DELETE,
+                        new HttpEntity<>(rolesToRemove.toString(), headers), Void.class);
+            }
+            if (targetRole != null) {
+                targetAssignmentAttempted = true;
+                JSONArray rolesToAdd = new JSONArray().put(targetRole);
+                restTemplate.postForEntity(mappingUrl,
+                        new HttpEntity<>(rolesToAdd.toString(), headers), Void.class);
+            }
+
+            User user = existing.get();
+            user.setRole(newRole);
+            return Optional.of(userRepository.save(user));
+        } catch (RuntimeException failure) {
+            existing.get().setRole(originalRole);
+            // Keycloak and PostgreSQL cannot share a transaction; try to restore the old mapping.
+            if (targetAssignmentAttempted) {
+                try {
+                    restTemplate.exchange(mappingUrl, HttpMethod.DELETE,
+                            new HttpEntity<>(new JSONArray().put(targetRole).toString(), headers), Void.class);
+                } catch (RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
+            if (oldRoleRemovalAttempted) {
+                try {
+                    restTemplate.postForEntity(mappingUrl,
+                            new HttpEntity<>(rolesToRemove.toString(), headers), Void.class);
+                } catch (RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     private String getAdminAccessToken() {
@@ -114,27 +213,35 @@ public class KeycloakAdminService {
         userJson.put("email", dto.getEmail());
         userJson.put("firstName", dto.getName());
         userJson.put("enabled", true);
-        userJson.put("emailVerified", true);
+        userJson.put("emailVerified", false);
 
         HttpEntity<String> request = new HttpEntity<>(userJson.toString(), headers);
+        ResponseEntity<String> response;
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(usersUrl, request, String.class);
-
-            // Get Keycloak User ID from Location header or query by email
-            if (response.getHeaders().getLocation() != null) {
-                String path = response.getHeaders().getLocation().getPath();
-                return path.substring(path.lastIndexOf('/') + 1);
+            response = restTemplate.postForEntity(usersUrl, request, String.class);
+        } catch (HttpStatusCodeException e) {
+            if (e.getStatusCode() == HttpStatus.CONFLICT) {
+                throw new UserAlreadyExistsException("Email is already registered");
             }
-        } catch (Exception e) {
-            log.warn("Keycloak user creation warning: {}", e.getMessage());
+            throw new IllegalStateException("Keycloak user creation failed", e);
+        } catch (RestClientException e) {
+            throw new IllegalStateException("Keycloak user creation failed", e);
         }
 
-        // Fallback: Query Keycloak for user ID by email
-        return getUserIdByEmail(adminToken, dto.getEmail());
+        URI location = response.getHeaders().getLocation();
+        if (response.getStatusCode() != HttpStatus.CREATED || location == null) {
+            throw new IllegalStateException("Keycloak did not confirm creation of a new user");
+        }
+        String path = location.getPath();
+        String userId = path.substring(path.lastIndexOf('/') + 1);
+        try {
+            return UUID.fromString(userId).toString();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Keycloak returned an invalid new user ID", e);
+        }
     }
 
     private void setUserPasswordInKeycloak(String adminToken, String userId, String password) {
-        if (userId == null) return;
         String passwordUrl = serverUrl + "/admin/realms/" + targetRealm + "/users/" + userId + "/reset-password";
 
         HttpHeaders headers = new HttpHeaders();
@@ -152,29 +259,31 @@ public class KeycloakAdminService {
         try {
             restTemplate.put(passwordUrl, request);
         } catch (Exception e) {
-            log.error("Failed to set user password in Keycloak: {}", e.getMessage());
+            throw new IllegalStateException("Failed to set user password in Keycloak", e);
         }
     }
 
-    private String getUserIdByEmail(String adminToken, String email) {
+    private void assignRealmRole(String adminToken, String userId, Role role) {
+        String roleUrl = serverUrl + "/admin/realms/" + targetRealm + "/roles/" + role.name();
+        String mappingUrl = serverUrl + "/admin/realms/" + targetRealm + "/users/" + userId + "/role-mappings/realm";
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(adminToken);
+
         try {
-            String searchUrl = serverUrl + "/admin/realms/" + targetRealm + "/users?email=" + email;
-            HttpHeaders headers = new HttpHeaders();
-            if (adminToken != null) {
-                headers.setBearerAuth(adminToken);
+            ResponseEntity<String> roleResponse = restTemplate.exchange(
+                    roleUrl, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            if (!roleResponse.getStatusCode().is2xxSuccessful() || roleResponse.getBody() == null) {
+                throw new IllegalStateException("Keycloak realm role not found: " + role.name());
             }
-            HttpEntity<Void> request = new HttpEntity<>(headers);
-            ResponseEntity<String> response = restTemplate.exchange(searchUrl, HttpMethod.GET, request, String.class);
 
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                JSONArray users = new JSONArray(response.getBody());
-                if (!users.isEmpty()) {
-                    return users.getJSONObject(0).getString("id");
-                }
-            }
+            JSONArray roles = new JSONArray();
+            roles.put(new JSONObject(roleResponse.getBody()));
+            restTemplate.postForEntity(mappingUrl, new HttpEntity<>(roles.toString(), headers), Void.class);
         } catch (Exception e) {
-            log.error("Failed to query Keycloak user by email: {}", e.getMessage());
+            throw new IllegalStateException("Failed to assign Keycloak realm role " + role.name(), e);
         }
-        return null;
     }
+
 }

@@ -28,13 +28,18 @@ public interface TicketRepository extends JpaRepository<Ticket, UUID> {
 
     Optional<Ticket> findByIdAndPurchaserId(UUID id, UUID purchaserId);
 
-    Optional<Ticket> findByRazorpayOrderId(String razorpayOrderId);
+    boolean existsByTicketTypeId(UUID ticketTypeId);
+
+    boolean existsByTicketTypeEventId(UUID eventId);
 
     long countByTicketTypeEventOrganizerIdAndStatus(UUID organizerId, com.eventbook.EventHub.domain.entity.TicketStatusEnum status);
 
     @org.springframework.data.jpa.repository.Query("SELECT COALESCE(SUM(t.ticketType.price), 0.0) FROM Ticket t WHERE t.ticketType.event.organizer.id = :organizerId AND t.status = com.eventbook.EventHub.domain.entity.TicketStatusEnum.PURCHASED")
     Double calculateTotalRevenueForOrganizer(@org.springframework.data.repository.query.Param("organizerId") UUID organizerId);
 
-    @org.springframework.data.jpa.repository.Query("SELECT COUNT(t) FROM Ticket t WHERE t.ticketType.event.organizer.id = :organizerId AND t.status = com.eventbook.EventHub.domain.entity.TicketStatusEnum.PURCHASED AND t.validation IS NOT EMPTY")
+    @Query("SELECT COUNT(DISTINCT t) FROM Ticket t JOIN t.validation v " +
+            "WHERE t.ticketType.event.organizer.id = :organizerId " +
+            "AND t.status = com.eventbook.EventHub.domain.entity.TicketStatusEnum.PURCHASED " +
+            "AND v.status = com.eventbook.EventHub.domain.entity.TicketValidationStatusEnum.VALID")
     Long countValidatedTicketsForOrganizer(@org.springframework.data.repository.query.Param("organizerId") UUID organizerId);
 }

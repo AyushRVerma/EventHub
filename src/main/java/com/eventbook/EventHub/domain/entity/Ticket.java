@@ -14,7 +14,10 @@ import java.util.UUID;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 @Entity
-@Table(name="tickets")
+@Table(name="tickets", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_ticket_razorpay_order", columnNames = "razorpay_order_id"),
+        @UniqueConstraint(name = "uk_ticket_razorpay_payment", columnNames = "razorpay_payment_id")
+})
 @Getter
 @Setter
 @NoArgsConstructor

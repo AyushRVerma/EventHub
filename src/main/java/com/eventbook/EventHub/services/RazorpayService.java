@@ -5,6 +5,7 @@ import com.eventbook.EventHub.domain.entity.TicketType;
 import com.razorpay.Order;
 import com.razorpay.RazorpayClient;
 import com.razorpay.RazorpayException;
+import com.razorpay.Refund;
 import com.razorpay.Utils;
 import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +23,8 @@ public class RazorpayService {
     @Value("${razorpay.webhook.secret:placeholder_webhook_secret}")
     private String webhookSecret;
 
-    public Order createOrder(Ticket ticket, TicketType ticketType) throws RazorpayException {
+    public Order createOrder(Ticket ticket, TicketType ticketType, long amountInPaise) throws RazorpayException {
         RazorpayClient razorpayClient = new RazorpayClient(keyId, keySecret);
-
-        // Convert price to paise (1 INR = 100 paise)
-        long amountInPaise = Math.round(ticketType.getPrice() * 100);
 
         JSONObject orderRequest = new JSONObject();
         orderRequest.put("amount", amountInPaise);
@@ -49,6 +47,11 @@ public class RazorpayService {
         } catch (RazorpayException e) {
             return false;
         }
+    }
+
+    public Refund refundPayment(String paymentId) throws RazorpayException {
+        RazorpayClient razorpayClient = new RazorpayClient(keyId, keySecret);
+        return razorpayClient.payments.refund(paymentId);
     }
 
     public String getKeyId() {

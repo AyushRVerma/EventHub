@@ -9,6 +9,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -28,9 +29,11 @@ public class TicketTypeController {
     public ResponseEntity<CreateRazorpayOrderResponseDto> purchaseTicket(
             @AuthenticationPrincipal Jwt jwt,
             @PathVariable UUID ticketTypeId,
-            @PathVariable UUID eventId) {
+            @PathVariable UUID eventId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey) {
 
-        CreateRazorpayOrderResponseDto responseDto = ticketTypeService.purchaseTicket(parseUserId(jwt), ticketTypeId, eventId);
+        CreateRazorpayOrderResponseDto responseDto = ticketTypeService.purchaseTicket(
+                parseUserId(jwt), ticketTypeId, eventId, idempotencyKey);
         return new ResponseEntity<>(responseDto, HttpStatus.CREATED);
     }
 }

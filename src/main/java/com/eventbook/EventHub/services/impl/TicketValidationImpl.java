@@ -11,6 +11,7 @@ import jakarta.annotation.Nonnull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.util.UUID;
 
@@ -24,7 +25,7 @@ public class TicketValidationImpl   implements TicketValidationService{
 
     @Override
     @Transactional
-    public TicketValidation validateTicketByQrCode(UUID qrCodeId) {
+    public TicketValidation validateTicketByQrCode(UUID qrCodeId, UUID validatorId, boolean admin) {
         QrCode qrCode = qrCodeRepository.findByIdAndStatus(qrCodeId , QrCodeStatusEnum.ACTIVE)
                 .orElseThrow(() -> new QrCodeNotFoundException(
                         String.format("QR Code with id %s not found", qrCodeId)
@@ -33,6 +34,7 @@ public class TicketValidationImpl   implements TicketValidationService{
         Ticket ticket = ticketRepository.findByIdWithLock(qrCode.getTicket().getId())
                 .orElseThrow(TicketNotFoundException::new);
 
+        assertValidatorCanAccessEvent(ticket, validatorId, admin);
         return validateTicket(ticket, TicketValidationMethod.QR_SCAN);
 
     }
@@ -58,8 +60,23 @@ public class TicketValidationImpl   implements TicketValidationService{
 
     @Override
     @Transactional
-    public TicketValidation validateTicketByManually(UUID ticketId) {
+    public TicketValidation validateTicketByManually(UUID ticketId, UUID validatorId, boolean admin) {
         Ticket ticket = ticketRepository.findByIdWithLock(ticketId).orElseThrow(TicketNotFoundException::new);
+        assertValidatorCanAccessEvent(ticket, validatorId, admin);
         return validateTicket(ticket, TicketValidationMethod.MANUAL);
+    }
+
+    private void assertValidatorCanAccessEvent(Ticket ticket, UUID validatorId, boolean admin) {
+        if (admin) {
+            return;
+        }
+        Event event = ticket.getTicketType() == null ? null : ticket.getTicketType().getEvent();
+        boolean organizer = event != null && event.getOrganizer() != null
+                && validatorId.equals(event.getOrganizer().getId());
+        boolean assignedStaff = event != null && event.getStaff().stream()
+                .anyMatch(user -> validatorId.equals(user.getId()));
+        if (!organizer && !assignedStaff) {
+            throw new AccessDeniedException("You are not assigned to validate tickets for this event");
+        }
     }
 }

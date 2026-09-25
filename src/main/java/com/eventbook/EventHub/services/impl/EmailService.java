@@ -1,13 +1,11 @@
 package com.eventbook.EventHub.services.impl;
 
-import com.eventbook.EventHub.domain.entity.Ticket;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -17,7 +15,6 @@ public class EmailService {
 
     private final JavaMailSender mailSender;
 
-    @Async
     public void sendTicketConfirmationEmail(
             String eventName,
             String venue,
@@ -40,11 +37,10 @@ public class EmailService {
             log.info("✅ Email sent to: {}", recipientEmail);
 
         } catch (MessagingException e) {
-            log.error("❌ Email failed: {}", e.getMessage());
+            throw new IllegalStateException("Unable to prepare ticket confirmation email", e);
         }
     }
 
-    @Async
     public void sendWaitlistNotificationEmail(String eventName, String ticketTypeName, String recipientEmail) {
         try {
             MimeMessage message = mailSender.createMimeMessage();
@@ -68,7 +64,7 @@ public class EmailService {
             mailSender.send(message);
             log.info("✅ Waitlist notification email sent to: {}", recipientEmail);
         } catch (MessagingException e) {
-            log.error("❌ Waitlist email failed: {}", e.getMessage());
+            throw new IllegalStateException("Unable to prepare waitlist notification email", e);
         }
     }
 

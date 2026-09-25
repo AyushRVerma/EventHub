@@ -1,6 +1,7 @@
 package com.eventbook.EventHub.controller;
 
 import com.eventbook.EventHub.domain.DTOs.RegisterRequestDto;
+import com.eventbook.EventHub.domain.DTOs.UserRoleResponseDto;
 import com.eventbook.EventHub.domain.entity.User;
 import com.eventbook.EventHub.services.KeycloakAdminService;
 import jakarta.validation.Valid;
@@ -17,8 +18,10 @@ public class AuthController {
     private final KeycloakAdminService keycloakAdminService;
 
     @PostMapping("/register")
-    public ResponseEntity<User> registerUser(@Valid @RequestBody RegisterRequestDto request) {
+    public ResponseEntity<UserRoleResponseDto> registerUser(@Valid @RequestBody RegisterRequestDto request) {
         User registeredUser = keycloakAdminService.registerUser(request);
-        return new ResponseEntity<>(registeredUser, HttpStatus.CREATED);
+        return new ResponseEntity<>(new UserRoleResponseDto(
+                registeredUser.getId(), registeredUser.getName(),
+                registeredUser.getEmail(), registeredUser.getRole()), HttpStatus.CREATED);
     }
 }

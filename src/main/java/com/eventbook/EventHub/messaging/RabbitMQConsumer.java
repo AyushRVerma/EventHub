@@ -21,28 +21,20 @@ public class RabbitMQConsumer {
     @RabbitListener(queues = RabbitMQConfig.WAITLIST_QUEUE)
     public void consumeTicketReleasedEvent(TicketReleasedEvent event) {
         log.info("Received TicketReleasedEvent from RabbitMQ: {}", event.getTicketTypeId());
-        try {
-            waitlistService.processWaitlistOnTicketRelease(event.getTicketTypeId());
-        } catch (Exception e) {
-            log.error("Error processing waitlist from RabbitMQ consumer: {}", e.getMessage());
-        }
+        waitlistService.processWaitlistOnTicketRelease(event.getTicketTypeId());
     }
 
     @RabbitListener(queues = RabbitMQConfig.EMAIL_CONFIRMATION_QUEUE)
     public void consumeTicketPurchasedEvent(TicketPurchasedEvent event) {
         log.info("Received TicketPurchasedEvent from RabbitMQ for email: {}", event.getRecipientEmail());
-        try {
-            emailService.sendTicketConfirmationEmail(
-                    event.getEventName(),
-                    event.getVenue(),
-                    event.getEventStart(),
-                    event.getTicketTypeName(),
-                    event.getPrice(),
-                    event.getTicketId(),
-                    event.getRecipientEmail()
-            );
-        } catch (Exception e) {
-            log.error("Error processing ticket confirmation email from RabbitMQ consumer: {}", e.getMessage());
-        }
+        emailService.sendTicketConfirmationEmail(
+                event.getEventName(),
+                event.getVenue(),
+                event.getEventStart(),
+                event.getTicketTypeName(),
+                event.getPrice(),
+                event.getTicketId(),
+                event.getRecipientEmail()
+        );
     }
 }

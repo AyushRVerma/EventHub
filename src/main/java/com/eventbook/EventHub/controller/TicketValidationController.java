@@ -12,6 +12,14 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+
+import java.util.UUID;
+
+import static com.eventbook.EventHub.util.JwtUtil.parseUserId;
+import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/v1/ticket-validations")
@@ -23,19 +31,26 @@ public class TicketValidationController {
 
     @PostMapping
     public ResponseEntity<TicketValidationResponseDto> validateTicket(
-            @RequestBody TicketValidationRequestDto ticketValidationRequestDto
+            @AuthenticationPrincipal Jwt jwt,
+            Authentication authentication,
+            @Valid @RequestBody TicketValidationRequestDto ticketValidationRequestDto
     ){
+        UUID validatorId = parseUserId(jwt);
+        boolean admin = authentication.getAuthorities().stream()
+                .anyMatch(authority -> authority.getAuthority().equals("ROLE_ADMIN"));
         TicketValidationMethod method = ticketValidationRequestDto.getMethod();
         TicketValidation ticketValidation;
         if(TicketValidationMethod.MANUAL.equals(method)) {
 
             ticketValidation = ticketValidationService.validateTicketByManually(
                     ticketValidationRequestDto.getId()
+                    , validatorId, admin
             );
         }
             else{
                 ticketValidation = ticketValidationService.validateTicketByQrCode(
-                        ticketValidationRequestDto.getId()
+                    ticketValidationRequestDto.getId()
+                    , validatorId, admin
                 );
             }
 

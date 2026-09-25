@@ -1,6 +1,7 @@
 package com.eventbook.EventHub.services;
 
 import com.eventbook.EventHub.domain.DTOs.EventPhotoResponseDto;
+import org.springframework.core.io.Resource;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
@@ -12,7 +13,7 @@ public interface EventPhotoService {
 
     List<EventPhotoResponseDto> getPhotosForEvent(UUID eventId);
 
-    byte[] getPhotoBytes(UUID photoId);
+    Resource getPhotoResource(UUID photoId);
 
     String getPhotoContentType(UUID photoId);
 }

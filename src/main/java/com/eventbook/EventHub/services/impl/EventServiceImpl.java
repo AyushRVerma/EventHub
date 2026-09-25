@@ -14,6 +14,7 @@ import com.eventbook.EventHub.exceptions.*;
 import com.eventbook.EventHub.mappers.EventMapper;
 import com.eventbook.EventHub.repositories.EventRepository;
 import com.eventbook.EventHub.repositories.UserRepository;
+import com.eventbook.EventHub.repositories.TicketRepository;
 import com.eventbook.EventHub.services.EventService;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +35,7 @@ public class EventServiceImpl implements EventService {
     private final UserRepository userRepository;
     private final EventRepository eventRepository;
     private final EventMapper  eventMapper;
+    private final TicketRepository ticketRepository;
 
     @Override
     @CacheEvict(value = {"published_events", "published_event_details"}, allEntries=true)
@@ -55,6 +57,7 @@ public class EventServiceImpl implements EventService {
                     ticketTypeToCreate.setPrice(ticketType.getPrice());
                     ticketTypeToCreate.setDescription(ticketType.getDescription());
                     ticketTypeToCreate.setTotalAvailable(ticketType.getTotalAvailable());
+                    ticketTypeToCreate.setAvailableQuantity(ticketType.getTotalAvailable());
                     ticketTypeToCreate.setEvent(eventToCreate);
                     return ticketTypeToCreate;
                 }).toList();
@@ -119,9 +122,16 @@ public class EventServiceImpl implements EventService {
                 .collect(Collectors.toSet());
 
 
-        existingEvent.getTicketTypes().removeIf(
-                existingTicketType -> !requestTicketTypeIds
-                        .contains(existingTicketType.getId()));
+        List<TicketType> ticketTypesToRemove = existingEvent.getTicketTypes().stream()
+                .filter(existingTicketType -> !requestTicketTypeIds.contains(existingTicketType.getId()))
+                .toList();
+        for (TicketType ticketType : ticketTypesToRemove) {
+            if (ticketRepository.existsByTicketTypeId(ticketType.getId())) {
+                throw new EventUpdateException(
+                        "Ticket types with reservations or purchase history cannot be removed");
+            }
+        }
+        existingEvent.getTicketTypes().removeAll(ticketTypesToRemove);
 
         Map<UUID, TicketType> existingTicketTypesIndex=existingEvent.getTicketTypes().stream()
                 .collect(Collectors.toMap(TicketType::getId, Function.identity()));
@@ -134,6 +144,7 @@ public class EventServiceImpl implements EventService {
                 ticketTypeToCreate.setPrice(ticketType.getPrice());
                 ticketTypeToCreate.setDescription(ticketType.getDescription());
                 ticketTypeToCreate.setTotalAvailable(ticketType.getTotalAvailable());
+                ticketTypeToCreate.setAvailableQuantity(ticketType.getTotalAvailable());
                 ticketTypeToCreate.setEvent(existingEvent);
                 existingEvent.getTicketTypes().add(ticketTypeToCreate);
 
@@ -145,6 +156,16 @@ public class EventServiceImpl implements EventService {
                 existingTicketType.setName(ticketType.getName());
                 existingTicketType.setPrice(ticketType.getPrice());
                 existingTicketType.setDescription(ticketType.getDescription());
+                int oldTotal = existingTicketType.getTotalAvailable();
+                int oldAvailable = existingTicketType.getAvailableQuantity();
+                int activeReservations = oldTotal - oldAvailable;
+                if (ticketType.getTotalAvailable() == null
+                        || ticketType.getTotalAvailable() < activeReservations) {
+                    throw new EventUpdateException(
+                            "Ticket capacity cannot be lower than existing reservations and purchases");
+                }
+                existingTicketType.setAvailableQuantity(
+                        oldAvailable + ticketType.getTotalAvailable() - oldTotal);
                 existingTicketType.setTotalAvailable(ticketType.getTotalAvailable());
 
             }
@@ -163,7 +184,12 @@ public class EventServiceImpl implements EventService {
     @Transactional
     @CacheEvict(value = {"published_events", "published_event_details"}, allEntries = true)
     public void deleteEventForOrganizer(UUID organizerId, UUID id) {
-        getEventForOrganizer(organizerId, id).ifPresent(eventRepository::delete);
+        Event event = getEventForOrganizer(organizerId, id)
+                .orElseThrow(() -> new EventNotFoundException(String.format("Event with id %s not found", id)));
+        if (ticketRepository.existsByTicketTypeEventId(id)) {
+            throw new EventUpdateException("Events with reservations or purchase history cannot be deleted");
+        }
+        eventRepository.delete(event);
     }
 
     @Override
