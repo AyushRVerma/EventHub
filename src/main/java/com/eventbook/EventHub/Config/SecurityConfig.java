@@ -46,9 +46,10 @@ public class SecurityConfig {
                         authorize ->
                                 //Catch all rule
                                 authorize
-                                        .requestMatchers("/swagger-ui/**" , "/v3/api-docs/**").permitAll()
-                                        .requestMatchers("/api/v1/webhooks/razorpay").permitAll()
-                                        .requestMatchers("/api/v1/auth/register", "/api/v1/config/**").permitAll()
+                                        .requestMatchers("/swagger-ui/**" , "/v3/api-docs/**").permitAll()  //documentation
+                                        .requestMatchers("/api/v1/webhooks/razorpay").permitAll()  // payments
+                                        .requestMatchers("/api/v1/auth/register", "/api/v1/config/**").permitAll() // register
+
                                         .requestMatchers(HttpMethod.GET, "/api/v1/published-events", "/api/v1/published-events/**").permitAll()
                                         .requestMatchers(HttpMethod.GET, "/api/v1/events/*/photos", "/api/v1/events/photos/*").permitAll()
                                         .requestMatchers("/api/v1/events").hasRole("ORGANIZER")
@@ -60,7 +61,7 @@ public class SecurityConfig {
                                         .hasAnyRole("STAFF", "ORGANIZER", "ADMIN")
                                         .requestMatchers(HttpMethod.POST, "/api/v1/events/*/ticket-types/*/tickets").hasRole("ATTENDEE")
                                         .anyRequest().authenticated())
-                .csrf(csrf -> csrf.disable())
+                .csrf(csrf -> csrf.disable())    // Stateless
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .oauth2ResourceServer(oauth2 ->
