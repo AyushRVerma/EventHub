@@ -16,13 +16,14 @@ import com.eventbook.EventHub.repositories.EventRepository;
 import com.eventbook.EventHub.repositories.UserRepository;
 import com.eventbook.EventHub.repositories.TicketRepository;
 import com.eventbook.EventHub.services.EventService;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.*;
 import java.util.function.Function;
@@ -36,8 +37,11 @@ public class EventServiceImpl implements EventService {
     private final EventRepository eventRepository;
     private final EventMapper  eventMapper;
     private final TicketRepository ticketRepository;
+    private final PublishedEventCacheService publishedEventCacheService;
+    private final RedisInventoryGateService redisInventoryGate;
 
     @Override
+    @Transactional
     @CacheEvict(value = {"published_events", "published_event_details"}, allEntries=true)
     public Event createdEvent(UUID organizerId, CreateEventRequest event) {
         User organizer= userRepository.findById(organizerId)
@@ -73,16 +77,20 @@ public class EventServiceImpl implements EventService {
         eventToCreate.setOrganizer(organizer);
         eventToCreate.setTicketTypes(ticketTypesToCreate);
 
-        return eventRepository.save(eventToCreate);
+        Event saved = eventRepository.save(eventToCreate);
+        syncStockAfterCommit(saved.getTicketTypes(), List.of());
+        return saved;
 
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<Event> listEventsForOrganizer(UUID organizerId, Pageable pageable) {
         return eventRepository.findByOrganizerId(organizerId, pageable);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Optional<Event> getEventForOrganizer(UUID organizerId, UUID id) {
         return eventRepository.findByIdAndOrganizerId(id, organizerId);
     }
@@ -177,7 +185,9 @@ public class EventServiceImpl implements EventService {
 
         }
 
-        return eventRepository.save(existingEvent);
+        Event saved = eventRepository.save(existingEvent);
+        syncStockAfterCommit(saved.getTicketTypes(), ticketTypesToRemove);
+        return saved;
     }
 
     @Override
@@ -189,27 +199,31 @@ public class EventServiceImpl implements EventService {
         if (ticketRepository.existsByTicketTypeEventId(id)) {
             throw new EventUpdateException("Events with reservations or purchase history cannot be deleted");
         }
+        List<UUID> removedTypeIds = event.getTicketTypes().stream()
+                .map(TicketType::getId)
+                .filter(Objects::nonNull)
+                .toList();
         eventRepository.delete(event);
+        deleteStockAfterCommit(removedTypeIds);
     }
 
     @Override
-//    @Cacheable(value="published_events", key="#pageable.pageNumber + '-' + #pageable.pageSize")
+    @Transactional(readOnly = true)
     public Page<ListPublishedEventResponseDto> listPublishedEvents(Pageable pageable) {
-        Page<Event> events= eventRepository.findByStatus(EventStatusEnum.PUBLISHED, pageable);
-        return events.map(eventMapper::toListPublishedEventResponseDto);
+        return publishedEventCacheService.listPublishedEvents(pageable).toPage(pageable);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<ListPublishedEventResponseDto> searchPublishedEvents(String query, Pageable pageable) {
         return eventRepository.searchEvents(query, pageable)
                 .map(eventMapper::toListPublishedEventResponseDto);
     }
 
     @Override
-    @Cacheable(value = "published_event_details", key = "#id")
+    @Transactional(readOnly = true)
     public Optional<GetPublishedEventDetailsResponseDto> getPublishedEvents(UUID id) {
-        return eventRepository.findByIdAndStatus(id, EventStatusEnum.PUBLISHED)
-                .map(eventMapper::toGetPublishedEventDetailsResponseDto);
+        return Optional.ofNullable(publishedEventCacheService.getPublishedEventDetails(id));
     }
 
     private void validateEventDates(
@@ -225,6 +239,39 @@ public class EventServiceImpl implements EventService {
         }
         if (salesEnd != null && start != null && salesEnd.isAfter(start)) {
             throw new InvalidEventDatesException("Ticket sales must end before the event starts");
+        }
+    }
+
+    private void syncStockAfterCommit(List<TicketType> updatedTypes, List<TicketType> removedTypes) {
+        Runnable task = () -> {
+            for (TicketType removed : removedTypes) {
+                if (removed.getId() != null) {
+                    redisInventoryGate.deleteStock(removed.getId());
+                }
+            }
+            for (TicketType ticketType : updatedTypes) {
+                if (ticketType.getId() != null && ticketType.getAvailableQuantity() != null) {
+                    redisInventoryGate.syncStock(ticketType.getId(), ticketType.getAvailableQuantity());
+                }
+            }
+        };
+        runAfterCommit(task);
+    }
+
+    private void deleteStockAfterCommit(List<UUID> removedTypeIds) {
+        runAfterCommit(() -> removedTypeIds.forEach(redisInventoryGate::deleteStock));
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
         }
     }
 

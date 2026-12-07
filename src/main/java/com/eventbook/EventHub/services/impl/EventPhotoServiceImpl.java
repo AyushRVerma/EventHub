@@ -10,10 +10,10 @@ import com.eventbook.EventHub.repositories.EventPhotoRepository;
 import com.eventbook.EventHub.repositories.EventRepository;
 import com.eventbook.EventHub.repositories.UserRepository;
 import com.eventbook.EventHub.services.EventPhotoService;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.web.multipart.MultipartFile;
@@ -106,6 +106,7 @@ public class EventPhotoServiceImpl implements EventPhotoService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<EventPhotoResponseDto> getPhotosForEvent(UUID eventId) {
         return eventPhotoRepository.findByEventIdOrderByUploadedAtDesc(eventId)
                 .stream()
@@ -114,6 +115,7 @@ public class EventPhotoServiceImpl implements EventPhotoService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Resource getPhotoResource(UUID photoId) {
         EventPhoto photo = eventPhotoRepository.findById(photoId).orElseThrow(() ->
                 new IllegalArgumentException("Photo not found with id: " + photoId)
@@ -126,6 +128,7 @@ public class EventPhotoServiceImpl implements EventPhotoService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public String getPhotoContentType(UUID photoId) {
         EventPhoto photo = eventPhotoRepository.findById(photoId).orElseThrow(() ->
                 new IllegalArgumentException("Photo not found with id: " + photoId)

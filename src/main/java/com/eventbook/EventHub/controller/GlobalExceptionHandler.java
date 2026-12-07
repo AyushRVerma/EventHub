@@ -187,6 +187,13 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>(errorDto, HttpStatus.FORBIDDEN);
     }
 
+    @ExceptionHandler(WaitingRoomPassRequiredException.class)
+    public ResponseEntity<ErrorDto> handleWaitingRoomPassRequired(WaitingRoomPassRequiredException ex) {
+        ErrorDto errorDto = new ErrorDto();
+        errorDto.setError(ex.getMessage());
+        return new ResponseEntity<>(errorDto, HttpStatus.FORBIDDEN);
+    }
+
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ErrorDto> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex) {
         ErrorDto errorDto = new ErrorDto();

@@ -19,7 +19,7 @@ import com.eventbook.EventHub.domain.entity.TicketStatusEnum;
 import com.eventbook.EventHub.domain.entity.TicketReservation;
 import com.eventbook.EventHub.domain.entity.TicketReservationStatus;
 import com.eventbook.EventHub.exceptions.TicketNotFoundException;
-import jakarta.transaction.Transactional;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
@@ -32,11 +32,13 @@ public class TicketServiceImpl implements TicketService {
     private final RazorpayService razorpayService;
 
     @Override
+    @Transactional(readOnly = true)
     public Page<Ticket> listTicketForUser(UUID userId, Pageable pageable) {
         return ticketRepository.findByPurchaserId(userId,pageable);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Optional<Ticket> getTicketForUser(UUID userId,UUID ticketId) {
         return ticketRepository.findByIdAndPurchaserId(ticketId,userId);
     }

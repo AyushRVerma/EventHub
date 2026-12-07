@@ -47,6 +47,7 @@ public class SecurityConfig {
                                 //Catch all rule
                                 authorize
                                         .requestMatchers("/swagger-ui/**" , "/v3/api-docs/**").permitAll()  //documentation
+                                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                                         .requestMatchers("/api/v1/webhooks/razorpay").permitAll()  // payments
                                         .requestMatchers("/api/v1/auth/register", "/api/v1/config/**").permitAll() // register
 
@@ -59,6 +60,7 @@ public class SecurityConfig {
                                         .requestMatchers("/api/v1/organizer/**").hasAnyRole("ORGANIZER", "ADMIN")
                                         .requestMatchers("/api/v1/ticket-validations/**")
                                         .hasAnyRole("STAFF", "ORGANIZER", "ADMIN")
+                                        .requestMatchers("/api/v1/events/*/waiting-room/**").hasRole("ATTENDEE")
                                         .requestMatchers(HttpMethod.POST, "/api/v1/events/*/ticket-types/*/tickets").hasRole("ATTENDEE")
                                         .anyRequest().authenticated())
                 .csrf(csrf -> csrf.disable())    // Stateless

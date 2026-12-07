@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ public class OutboxService {
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.publish-delay-ms:5000}")
+    @SchedulerLock(name = "outbox_publish_pending_messages", lockAtMostFor = "30s", lockAtLeastFor = "2s")
     @Transactional
     public void publishPendingMessages() {
         for (OutboxMessage message : outboxRepository.findPendingForUpdate(PageRequest.of(0, 50))) {

@@ -5,6 +5,7 @@ import com.eventbook.EventHub.domain.entity.TicketReservationStatus;
 import com.eventbook.EventHub.domain.entity.TicketStatusEnum;
 import com.eventbook.EventHub.repositories.TicketReservationRepository;
 import lombok.RequiredArgsConstructor;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -20,6 +21,7 @@ public class TicketReservationExpiryService {
     private final OutboxService outboxService;
 
     @Scheduled(fixedDelayString = "${app.ticket-reservation.scan-delay-ms:60000}")
+    @SchedulerLock(name = "ticket_reservation_expiry_scan", lockAtMostFor = "55s", lockAtLeastFor = "10s")
     @Transactional
     public void expireAbandonedReservations() {
         for (TicketReservation reservation : reservationRepository.findExpiredForUpdate(

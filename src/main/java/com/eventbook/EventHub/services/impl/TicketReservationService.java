@@ -7,6 +7,7 @@ import com.eventbook.EventHub.exceptions.OrganizerCannotPurchaseTicketException;
 import com.eventbook.EventHub.exceptions.TicketSoldOutException;
 import com.eventbook.EventHub.exceptions.TicketTypeNotFoundException;
 import com.eventbook.EventHub.exceptions.UserNotFoundException;
+import com.eventbook.EventHub.exceptions.WaitingRoomPassRequiredException;
 import com.eventbook.EventHub.repositories.TicketRepository;
 import com.eventbook.EventHub.repositories.TicketReservationRepository;
 import com.eventbook.EventHub.repositories.TicketTypeRepository;
@@ -18,9 +19,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 @RequiredArgsConstructor
@@ -30,6 +34,8 @@ public class TicketReservationService {
     private final TicketRepository ticketRepository;
     private final TicketReservationRepository reservationRepository;
     private final RazorpayService razorpayService;
+    private final RedisInventoryGateService redisInventoryGate;
+    private final WaitingRoomService waitingRoomService;
 
     @Value("${app.ticket-reservation.timeout-minutes:15}")
     private long timeoutMinutes;
@@ -42,43 +48,95 @@ public class TicketReservationService {
             return existing.get().getId();
         }
 
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new UserNotFoundException("User with id %s not found".formatted(userId)));
-        TicketType ticketType = ticketTypeRepository.findById(ticketTypeId)
-                .orElseThrow(() -> new TicketTypeNotFoundException(
-                        "Ticket type with id %s not found".formatted(ticketTypeId)));
-        validateSale(ticketType, eventId, userId);
+        if (!waitingRoomService.hasValidCheckoutPass(eventId, userId)) {
+            throw new WaitingRoomPassRequiredException(
+                    "Please join the waiting room before purchasing tickets: POST /api/v1/events/"
+                            + eventId + "/waiting-room/join");
+        }
 
-        if (ticketTypeRepository.reserveOne(ticketTypeId) != 1) {
-            // A concurrent retry may have reserved the final seat with this key.
-            var concurrentReservation = reservationRepository
-                    .findByPurchaserIdAndIdempotencyKey(userId, idempotencyKey);
-            if (concurrentReservation.isPresent()) {
-                validateSameRequest(concurrentReservation.get(), userId, ticketTypeId, eventId);
-                return concurrentReservation.get().getId();
-            }
+        TicketType ticketType = null;
+        RedisInventoryGateService.AcquireResult gateResult = redisInventoryGate.tryAcquireSeat(ticketTypeId);
+        if (gateResult == RedisInventoryGateService.AcquireResult.NOT_INITIALIZED) {
+            ticketType = ticketTypeRepository.findById(ticketTypeId)
+                    .orElseThrow(() -> new TicketTypeNotFoundException(
+                            "Ticket type with id %s not found".formatted(ticketTypeId)));
+            redisInventoryGate.seedIfAbsent(ticketTypeId, ticketType.getAvailableQuantity());
+            gateResult = redisInventoryGate.tryAcquireSeat(ticketTypeId);
+        }
+        if (gateResult == RedisInventoryGateService.AcquireResult.SOLD_OUT) {
             throw new TicketSoldOutException();
         }
 
-        Ticket ticket = new Ticket();
-        ticket.setStatus(TicketStatusEnum.PENDING_PAYMENT);
-        ticket.setTicketType(ticketType);
-        ticket.setPurchaser(user);
-        ticketRepository.save(ticket);
+        AtomicBoolean releaseRedisOnRollback =
+                new AtomicBoolean(gateResult == RedisInventoryGateService.AcquireResult.ACQUIRED);
+        if (releaseRedisOnRollback.get() && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED && releaseRedisOnRollback.get()) {
+                        redisInventoryGate.releaseSeat(ticketTypeId, Integer.MAX_VALUE);
+                    }
+                }
+            });
+        }
 
-        TicketReservation reservation = new TicketReservation();
-        reservation.setTicket(ticket);
-        reservation.setTicketType(ticketType);
-        reservation.setPurchaser(user);
-        reservation.setIdempotencyKey(idempotencyKey);
-        reservation.setAmountPaise(Math.round(ticketType.getPrice() * 100));
-        reservation.setStatus(TicketReservationStatus.PENDING_PAYMENT);
-        reservation.setExpiresAt(LocalDateTime.now().plusMinutes(timeoutMinutes));
-        reservation.setInventoryHeld(true);
-        return reservationRepository.save(reservation).getId();
+        try {
+            User user = userRepository.findById(userId)
+                    .orElseThrow(() -> new UserNotFoundException("User with id %s not found".formatted(userId)));
+            if (ticketType == null) {
+                ticketType = ticketTypeRepository.findById(ticketTypeId)
+                        .orElseThrow(() -> new TicketTypeNotFoundException(
+                                "Ticket type with id %s not found".formatted(ticketTypeId)));
+            }
+            validateSale(ticketType, eventId, userId);
+
+            if (ticketTypeRepository.reserveOne(ticketTypeId) != 1) {
+                // A concurrent retry may have reserved the final seat with this key.
+                var concurrentReservation = reservationRepository
+                        .findByPurchaserIdAndIdempotencyKey(userId, idempotencyKey);
+                if (concurrentReservation.isPresent()) {
+                    validateSameRequest(concurrentReservation.get(), userId, ticketTypeId, eventId);
+                    if (releaseRedisOnRollback.compareAndSet(true, false)
+                            && !TransactionSynchronizationManager.isSynchronizationActive()) {
+                        redisInventoryGate.releaseSeat(ticketTypeId, ticketType.getTotalAvailable());
+                    } else if (gateResult == RedisInventoryGateService.AcquireResult.ACQUIRED) {
+                        // Transaction commits cleanly here, so release the extra duplicate token after commit.
+                        releaseRedisAfterCommit(ticketTypeId, ticketType.getTotalAvailable());
+                        releaseRedisOnRollback.set(false);
+                    }
+                    return concurrentReservation.get().getId();
+                }
+                releaseRedisOnRollback.set(false);
+                redisInventoryGate.syncStock(ticketTypeId, 0);
+                throw new TicketSoldOutException();
+            }
+
+            Ticket ticket = new Ticket();
+            ticket.setStatus(TicketStatusEnum.PENDING_PAYMENT);
+            ticket.setTicketType(ticketType);
+            ticket.setPurchaser(user);
+            ticketRepository.save(ticket);
+
+            TicketReservation reservation = new TicketReservation();
+            reservation.setTicket(ticket);
+            reservation.setTicketType(ticketType);
+            reservation.setPurchaser(user);
+            reservation.setIdempotencyKey(idempotencyKey);
+            reservation.setAmountPaise(Math.round(ticketType.getPrice() * 100));
+            reservation.setStatus(TicketReservationStatus.PENDING_PAYMENT);
+            reservation.setExpiresAt(LocalDateTime.now().plusMinutes(timeoutMinutes));
+            reservation.setInventoryHeld(true);
+            return reservationRepository.save(reservation).getId();
+        } catch (RuntimeException ex) {
+            if (!TransactionSynchronizationManager.isSynchronizationActive()
+                    && releaseRedisOnRollback.compareAndSet(true, false)) {
+                redisInventoryGate.releaseSeat(ticketTypeId, Integer.MAX_VALUE);
+            }
+            throw ex;
+        }
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public UUID findExisting(UUID userId, UUID ticketTypeId, UUID eventId, String idempotencyKey) {
         TicketReservation reservation = reservationRepository
                 .findByPurchaserIdAndIdempotencyKey(userId, idempotencyKey)
@@ -123,11 +181,26 @@ public class TicketReservationService {
         if (!reservation.isInventoryHeld()) {
             return;
         }
-        if (ticketTypeRepository.releaseOne(reservation.getTicketType().getId()) != 1) {
+        TicketType ticketType = reservation.getTicketType();
+        if (ticketTypeRepository.releaseOne(ticketType.getId()) != 1) {
             throw new IllegalStateException("Reserved inventory could not be released");
         }
         reservation.setInventoryHeld(false);
         reservationRepository.save(reservation);
+        releaseRedisAfterCommit(ticketType.getId(), ticketType.getTotalAvailable());
+    }
+
+    private void releaseRedisAfterCommit(UUID ticketTypeId, int maxAvailable) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    redisInventoryGate.releaseSeat(ticketTypeId, maxAvailable);
+                }
+            });
+        } else {
+            redisInventoryGate.releaseSeat(ticketTypeId, maxAvailable);
+        }
     }
 
     private CreateRazorpayOrderResponseDto response(Ticket ticket, long amountPaise) {
