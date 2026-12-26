@@ -9,7 +9,7 @@
 [![Keycloak](https://img.shields.io/badge/Keycloak-OAuth2%20%2F%20JWT-informational.svg?style=flat&logo=keycloak)](https://www.keycloak.org/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg?style=flat&logo=docker)](https://www.docker.com/)
 [![EventHub CI](https://github.com/AyushRVerma/EventHub/actions/workflows/ci.yml/badge.svg)](https://github.com/AyushRVerma/EventHub/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-57%20Passed-success.svg?style=flat&logo=junit5)](https://junit.org/)
+[![Tests](https://img.shields.io/badge/Tests-65%20Passed-success.svg?style=flat&logo=junit5)](https://junit.org/)
 
 > **A scalable, event-driven distributed event ticketing and gate validation platform built with Java 21, Spring Boot 3.5, and Spring Cloud.**
 
@@ -301,7 +301,8 @@ Protected endpoints require `Authorization: Bearer <JWT_ACCESS_TOKEN>`.
 | `GET` | `/api/v1/tickets` | List authenticated user's tickets |
 | `GET` | `/api/v1/tickets/{ticketId}` | Get ticket details |
 | `GET` | `/api/v1/tickets/{ticketId}/qr-codes` | Download Base64-decoded QR pass as PNG image |
-| `POST` | `/api/v1/tickets/{ticketId}/cancel` | Cancel ticket, trigger refund, and release inventory |
+| `POST` | `/api/v1/tickets/{ticketId}/cancel` | Cancel ticket (blocks post-scan/post-start refunds), trigger refund, and release inventory |
+| `POST` | `/api/v1/payments/verify` | Verify Razorpay Checkout signature & confirm ticket immediately |
 | `POST` | `/api/v1/ticket-types/{ticketTypeId}/waitlist` | Join waitlist for a sold-out ticket tier |
 
 ### Organizer Event Management (`ROLE_ORGANIZER`)
@@ -326,7 +327,7 @@ Protected endpoints require `Authorization: Bearer <JWT_ACCESS_TOKEN>`.
 
 ## 🧪 Testing & CI/CD
 
-EventHub includes **57 automated tests** covering concurrency, read-replica routing, ShedLock coordination, Redis Lua gates, waiting room batching, Razorpay webhooks, RabbitMQ flows, Actuator endpoints, and Spring Security RBAC:
+EventHub includes **65 automated backend tests** (plus Vitest frontend unit tests) covering concurrency, read-replica routing, ShedLock coordination, Redis Lua gates, waiting room batching, Razorpay checkout/webhooks, Keycloak compensating cleanup, RabbitMQ flows, Actuator endpoints, and Spring Security RBAC:
 
 ```bash
 # Windows
@@ -336,7 +337,7 @@ EventHub includes **57 automated tests** covering concurrency, read-replica rout
 ./mvnw test
 ```
 
-Every push and pull request to `main` automatically runs all 57 tests on Java 21 via **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+Every push and pull request to `main` automatically runs all 65 backend tests on Java 21 via **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ---
 

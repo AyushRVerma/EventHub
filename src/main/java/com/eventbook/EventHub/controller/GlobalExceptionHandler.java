@@ -15,6 +15,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.List;
 
@@ -205,6 +206,13 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>(errorDto, headers, HttpStatus.METHOD_NOT_ALLOWED);
     }
 
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ErrorDto> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException ex) {
+        ErrorDto errorDto = new ErrorDto();
+        errorDto.setError("Photo must be 10 MB or smaller");
+        return new ResponseEntity<>(errorDto, HttpStatus.PAYLOAD_TOO_LARGE);
+    }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorDto> handleException(Exception ex) {

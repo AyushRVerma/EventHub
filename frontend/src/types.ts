@@ -64,6 +64,15 @@ export interface TicketDetails {
   eventEnd: string
 }
 
+export interface WaitingRoomStatus {
+  eventId: string
+  status: 'WAITING' | 'ADMITTED' | 'NOT_IN_QUEUE'
+  position?: number
+  totalWaiting?: number
+  passRemainingSeconds?: number
+  message: string
+}
+
 export interface Analytics {
   totalEvents: number
   publishedEvents: number

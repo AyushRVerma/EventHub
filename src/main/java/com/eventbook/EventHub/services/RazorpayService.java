@@ -11,6 +11,8 @@ import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.UUID;
+
 @Service
 public class RazorpayService {
 
@@ -23,7 +25,20 @@ public class RazorpayService {
     @Value("${razorpay.webhook.secret:placeholder_webhook_secret}")
     private String webhookSecret;
 
+    @Value("${app.razorpay.demo-mode:false}")
+    private boolean demoMode;
+
     public Order createOrder(Ticket ticket, TicketType ticketType, long amountInPaise) throws RazorpayException {
+        if (demoMode) {
+            String orderId = "order_demo_" + ticket.getId().toString().replace("-", "").substring(0, 14);
+            JSONObject demoOrder = new JSONObject()
+                    .put("id", orderId)
+                    .put("amount", amountInPaise)
+                    .put("currency", "INR")
+                    .put("receipt", ticket.getId().toString())
+                    .put("status", "created");
+            return new Order(demoOrder);
+        }
         RazorpayClient razorpayClient = new RazorpayClient(keyId, keySecret);
 
         JSONObject orderRequest = new JSONObject();
@@ -49,12 +64,32 @@ public class RazorpayService {
         }
     }
 
+    public boolean verifyCheckoutSignature(String orderId, String paymentId, String signature) {
+        try {
+            JSONObject attributes = new JSONObject();
+            attributes.put("razorpay_order_id", orderId);
+            attributes.put("razorpay_payment_id", paymentId);
+            attributes.put("razorpay_signature", signature);
+            return Utils.verifyPaymentSignature(attributes, keySecret);
+        } catch (RazorpayException e) {
+            return false;
+        }
+    }
+
     public Refund refundPayment(String paymentId) throws RazorpayException {
+        if (demoMode) {
+            String refundId = "rfnd_demo_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+            JSONObject demoRefund = new JSONObject()
+                    .put("id", refundId)
+                    .put("payment_id", paymentId)
+                    .put("status", "processed");
+            return new Refund(demoRefund);
+        }
         RazorpayClient razorpayClient = new RazorpayClient(keyId, keySecret);
         return razorpayClient.payments.refund(paymentId);
     }
 
     public String getKeyId() {
-        return keyId;
+        return demoMode ? "rzp_demo_local" : keyId;
     }
 }

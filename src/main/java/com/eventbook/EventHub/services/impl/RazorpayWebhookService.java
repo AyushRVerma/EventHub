@@ -15,8 +15,11 @@ import com.razorpay.RazorpayException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONObject;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -36,7 +39,7 @@ public class RazorpayWebhookService {
         if ("payment.captured".equals(event) || "order.paid".equals(event)) {
             processSuccessfulPayment(json);
         } else if ("payment.failed".equals(event)) {
-            expireFailedPayment(json);
+            recordFailedPaymentAttempt(json);
         } else if ("refund.processed".equals(event)) {
             processRefund(json);
         }
@@ -52,23 +55,46 @@ public class RazorpayWebhookService {
 
         TicketReservation reservation = reservationRepository.findByRazorpayOrderIdWithLock(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("No ticket reservation exists for order " + orderId));
-        Ticket ticket = reservation.getTicket();
         validatePaymentDetails(reservation, payment);
+        confirmCapturedPayment(reservation, paymentId);
+    }
+
+    @Transactional
+    public Ticket verifyAndConfirmCheckoutPayment(UUID userId, String orderId, String paymentId, String signature) {
+        if (orderId == null || orderId.isBlank()
+                || paymentId == null || paymentId.isBlank()
+                || signature == null || signature.isBlank()) {
+            throw new IllegalArgumentException("Razorpay order ID, payment ID, and signature are required");
+        }
+        if (!razorpayService.verifyCheckoutSignature(orderId, paymentId, signature)) {
+            throw new IllegalArgumentException("Invalid Razorpay payment signature");
+        }
+
+        TicketReservation reservation = reservationRepository.findByRazorpayOrderIdWithLock(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("No ticket reservation exists for order " + orderId));
+        if (reservation.getPurchaser() == null || !userId.equals(reservation.getPurchaser().getId())) {
+            throw new AccessDeniedException("Reservation does not belong to the current user");
+        }
+        return confirmCapturedPayment(reservation, paymentId);
+    }
+
+    private Ticket confirmCapturedPayment(TicketReservation reservation, String paymentId) {
+        Ticket ticket = reservation.getTicket();
 
         if (ticket.getStatus() == TicketStatusEnum.PURCHASED) {
             if (!paymentId.equals(ticket.getRazorpayPaymentId())) {
                 throw new IllegalStateException("Order is already associated with a different payment");
             }
-            return;
+            return ticket;
         }
 
         if (ticket.getStatus() == TicketStatusEnum.CANCELLED || ticket.getStatus() == TicketStatusEnum.EXPIRED) {
             refundLatePayment(ticket, paymentId);
-            return;
+            return ticket;
         }
 
         if (ticket.getStatus() != TicketStatusEnum.PENDING_PAYMENT) {
-            return;
+            return ticket;
         }
 
         ticket.setStatus(TicketStatusEnum.PURCHASED);
@@ -90,22 +116,16 @@ public class RazorpayWebhookService {
                 .recipientEmail(user.getEmail())
                 .build();
         outboxService.enqueueTicketPurchased(ticket.getId(), emailEvent);
+        return ticket;
     }
 
-    private void expireFailedPayment(JSONObject json) {
-        String orderId = paymentEntity(json).optString("order_id");
-        if (orderId.isBlank()) {
-            return;
-        }
-        reservationRepository.findByRazorpayOrderIdWithLock(orderId).ifPresent(reservation -> {
-            Ticket ticket = reservation.getTicket();
-            if (ticket.getStatus() == TicketStatusEnum.PENDING_PAYMENT) {
-                ticket.setStatus(TicketStatusEnum.EXPIRED);
-                reservation.setStatus(TicketReservationStatus.EXPIRED);
-                reservationService.releaseInventory(reservation);
-                outboxService.enqueueTicketReleased(ticket.getId(), ticket.getTicketType().getId());
-            }
-        });
+    private void recordFailedPaymentAttempt(JSONObject json) {
+        JSONObject payment = paymentEntity(json);
+        String orderId = payment.optString("order_id");
+        String paymentId = payment.optString("id");
+        // Keep the reservation PENDING_PAYMENT so the user can retry on the same Razorpay order;
+        // TicketReservationExpiryService cleans up abandoned reservations after the timeout window.
+        log.warn("Payment attempt {} failed for order {}; keeping reservation pending until expiry", paymentId, orderId);
     }
 
     private void processRefund(JSONObject json) {

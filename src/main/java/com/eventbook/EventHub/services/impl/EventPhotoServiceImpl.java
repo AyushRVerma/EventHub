@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 public class EventPhotoServiceImpl implements EventPhotoService {
 
     private static final int MAX_PHOTOS_PER_USER_PER_EVENT = 5;
-    private static final long MAX_PHOTO_BYTES = 1_048_576;
+    private static final long MAX_PHOTO_BYTES = 10L * 1024 * 1024;
     private static final String UPLOAD_DIR = "uploads/photos/";
 
     private final EventPhotoRepository eventPhotoRepository;
@@ -47,7 +47,7 @@ public class EventPhotoServiceImpl implements EventPhotoService {
             throw new IllegalArgumentException("Uploaded file is empty");
         }
         if (file.getSize() > MAX_PHOTO_BYTES) {
-            throw new IllegalArgumentException("Photo must be 1 MB or smaller");
+            throw new IllegalArgumentException("Photo must be 10 MB or smaller");
         }
 
         String contentType = file.getContentType();

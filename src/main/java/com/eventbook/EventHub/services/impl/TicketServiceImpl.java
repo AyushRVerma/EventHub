@@ -1,8 +1,13 @@
 package com.eventbook.EventHub.services.impl;
 
 import com.eventbook.EventHub.domain.entity.Ticket;
+import com.eventbook.EventHub.domain.entity.Event;
+import com.eventbook.EventHub.domain.entity.Ticket;
+import com.eventbook.EventHub.domain.entity.TicketType;
+import com.eventbook.EventHub.domain.entity.TicketValidationStatusEnum;
 import com.eventbook.EventHub.repositories.TicketRepository;
 import com.eventbook.EventHub.repositories.TicketReservationRepository;
+import com.eventbook.EventHub.repositories.TicketValidationRespository;
 import com.eventbook.EventHub.services.TicketService;
 import com.eventbook.EventHub.services.RazorpayService;
 import com.razorpay.RazorpayException;
@@ -11,6 +16,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -27,6 +33,7 @@ public class TicketServiceImpl implements TicketService {
 
     private final TicketRepository ticketRepository;
     private final TicketReservationRepository reservationRepository;
+    private final TicketValidationRespository ticketValidationRepository;
     private final TicketReservationService reservationService;
     private final OutboxService outboxService;
     private final RazorpayService razorpayService;
@@ -55,6 +62,16 @@ public class TicketServiceImpl implements TicketService {
                 || ticket.getStatus() == TicketStatusEnum.EXPIRED
                 || ticket.getStatus() == TicketStatusEnum.REFUND_PENDING) {
             throw new IllegalStateException("Ticket is already " + ticket.getStatus());
+        }
+
+        if (ticketValidationRepository.existsByTicketIdAndStatus(ticket.getId(), TicketValidationStatusEnum.VALID)) {
+            throw new IllegalStateException("Used tickets cannot be cancelled or refunded");
+        }
+
+        TicketType ticketType = ticket.getTicketType() != null ? ticket.getTicketType() : reservation.getTicketType();
+        Event event = ticketType != null ? ticketType.getEvent() : null;
+        if (event != null && event.getStart() != null && !LocalDateTime.now().isBefore(event.getStart())) {
+            throw new IllegalStateException("Tickets cannot be cancelled after the event has started");
         }
 
         boolean purchased = ticket.getStatus() == TicketStatusEnum.PURCHASED;

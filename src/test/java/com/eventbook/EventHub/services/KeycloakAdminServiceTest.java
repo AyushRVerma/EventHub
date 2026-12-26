@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -217,5 +218,74 @@ class KeycloakAdminServiceTest {
         verify(restTemplate, times(2)).postForEntity(
                 eq(mappingUrl), any(HttpEntity.class), eq(Void.class));
         verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void deletesKeycloakUserWhenSettingPasswordFails() {
+        RegisterRequestDto request = registration("half1@example.com");
+        UUID newId = UUID.randomUUID();
+        String usersUrl = "http://localhost:9090/admin/realms/event-ticket-platform/users";
+        when(userRepository.findByEmail(request.getEmail())).thenReturn(Optional.empty());
+        when(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("access_token", "admin-token")));
+        when(restTemplate.postForEntity(eq(usersUrl), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.created(URI.create(usersUrl + "/" + newId)).build());
+        doThrow(new RuntimeException("Keycloak password error"))
+                .when(restTemplate).put(eq(usersUrl + "/" + newId + "/reset-password"), any(HttpEntity.class));
+
+        assertThrows(IllegalStateException.class, () -> service.registerUser(request));
+
+        verify(restTemplate).exchange(eq(usersUrl + "/" + newId), eq(HttpMethod.DELETE),
+                any(HttpEntity.class), eq(Void.class));
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void deletesKeycloakUserWhenRoleAssignmentFails() {
+        RegisterRequestDto request = registration("half2@example.com");
+        UUID newId = UUID.randomUUID();
+        String usersUrl = "http://localhost:9090/admin/realms/event-ticket-platform/users";
+        when(userRepository.findByEmail(request.getEmail())).thenReturn(Optional.empty());
+        when(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("access_token", "admin-token")));
+        when(restTemplate.postForEntity(eq(usersUrl), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.created(URI.create(usersUrl + "/" + newId)).build());
+        when(restTemplate.exchange(
+                eq("http://localhost:9090/admin/realms/event-ticket-platform/roles/ROLE_ATTENDEE"),
+                eq(HttpMethod.GET), any(HttpEntity.class), eq(String.class)))
+                .thenThrow(new RuntimeException("Role lookup failed"));
+
+        assertThrows(IllegalStateException.class, () -> service.registerUser(request));
+
+        verify(restTemplate).exchange(eq(usersUrl + "/" + newId), eq(HttpMethod.DELETE),
+                any(HttpEntity.class), eq(Void.class));
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void deletesKeycloakUserWhenLocalDatabaseSaveFails() {
+        RegisterRequestDto request = registration("half3@example.com");
+        UUID newId = UUID.randomUUID();
+        String usersUrl = "http://localhost:9090/admin/realms/event-ticket-platform/users";
+        when(userRepository.findByEmail(request.getEmail())).thenReturn(Optional.empty());
+        when(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("access_token", "admin-token")));
+        when(restTemplate.postForEntity(eq(usersUrl), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.created(URI.create(usersUrl + "/" + newId)).build());
+        when(restTemplate.exchange(
+                eq("http://localhost:9090/admin/realms/event-ticket-platform/roles/ROLE_ATTENDEE"),
+                eq(HttpMethod.GET), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.ok("{\"id\":\"attendee-role\",\"name\":\"ROLE_ATTENDEE\"}"));
+        when(restTemplate.postForEntity(
+                eq(usersUrl + "/" + newId + "/role-mappings/realm"),
+                any(HttpEntity.class), eq(Void.class)))
+                .thenReturn(ResponseEntity.noContent().build());
+        when(userRepository.save(any(User.class))).thenThrow(new RuntimeException("DB constraint failure"));
+
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service.registerUser(request));
+        assertEquals("DB constraint failure", ex.getMessage());
+
+        verify(restTemplate).exchange(eq(usersUrl + "/" + newId), eq(HttpMethod.DELETE),
+                any(HttpEntity.class), eq(Void.class));
     }
 }

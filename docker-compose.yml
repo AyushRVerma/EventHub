@@ -6,13 +6,13 @@ services:
       - '5432:5432'
     restart: always
     environment:
-      POSTGRES_PASSWORD: ayush
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+      PGDATA: /var/lib/postgresql/data
     command:
       - bash
       - -c
       - |
-        echo 'host replication postgres all scram-sha-256' >> /usr/share/postgresql/pg_hba.conf.sample 2>/dev/null || true
-        echo 'host replication postgres all scram-sha-256' >> /usr/local/share/postgresql/pg_hba.conf.sample 2>/dev/null || true
+        find /usr -name 'pg_hba.conf.sample' -exec sh -c 'grep -q "replication postgres all" "$$1" || echo "host replication postgres all scram-sha-256" >> "$$1"' _ {} \;
         exec docker-entrypoint.sh postgres -c wal_level=replica -c max_wal_senders=10 -c hot_standby=on
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
@@ -30,7 +30,8 @@ services:
       db:
         condition: service_healthy
     environment:
-      PGPASSWORD: ayush
+      PGPASSWORD: ${DB_PASSWORD:-changeme}
+      PGDATA: /var/lib/postgresql/data
     entrypoint:
       - bash
       - -c

@@ -9,7 +9,23 @@ This document provides an exhaustive, theoretical, and architectural breakdown o
 3. **High-Level Technical Interviews**: Articulating engineering trade-offs, concurrency control models, failure recovery strategies, and distributed transaction solutions without resorting to brief or superficial answers.
 
 > [!NOTE]
-> This guide focuses exclusively on the **Backend Distributed Architecture, Database Design, Concurrency Control, Security, and Messaging Subsystems**. All client-side/frontend implementation details are deliberately omitted to maintain strict focus on backend systems engineering.
+> This guide focuses primarily on the **Backend Distributed Architecture, Database Design, Concurrency Control, Security, Messaging, and Scaling Subsystems**, along with critical end-to-end fixes across payment, queue, and deployment boundaries.
+
+## 🔥 Recent Architecture & Bug-Fix Highlights (Highlighted Updates)
+
+> [!IMPORTANT]
+> **Recently Added & Fixed — Review These Before Interviews!**
+> - **✨ Virtual Waiting Room (`WaitingRoomService` + Frontend Integration):** Redis-backed FIFO queue (`ZADD` / `ZPOPMIN`) admits flash-sale attendees in batches (`batch-size: 200` every `5s`) with a `300s` checkout pass (`require-pass: true`). Fixed [EventDetailsPage.tsx](file:///d:/SPRINGBOOT/EventHub/frontend/src/pages/EventDetailsPage.tsx) and added [waitingRoom.ts](file:///d:/SPRINGBOOT/EventHub/frontend/src/lib/waitingRoom.ts) so the UI joins `/waiting-room/join` and polls `/waiting-room/status` until `ADMITTED` before creating an order.
+> - **✨ Redis Inventory Gate (`RedisInventoryGateService`):** Atomic Redis Lua check rejects sold-out requests in memory before acquiring any PostgreSQL connection or row lock.
+> - **✨ PostgreSQL Read Replica Routing (`ReadReplicaRoutingDataSource`):** Automatically routes `@Transactional(readOnly = true)` reads (public catalog browsing, organizer analytics) to the read replica (`5433`), keeping the primary DB (`5432`) free for ticket locks and writes.
+> - **✨ Distributed Scheduler Locking (`ShedLockConfig`):** Uses JDBC `@SchedulerLock` on the reservation expiry reaper, outbox publisher, and waiting-room batch admitter so multiple backend instances never run duplicate cron jobs.
+> - **🛠️ Payment Retry Auto-Refund Fix (`RazorpayWebhookService`):** `payment.failed` no longer marks reservations `EXPIRED` immediately. Keeping status `PENDING_PAYMENT` lets users retry on the same Razorpay order without triggering `refundLatePayment`; abandoned checkouts still expire cleanly after 15 minutes.
+> - **🛠️ Used-Ticket & Started-Event Refund Block (`TicketServiceImpl`):** `cancelTicket` now blocks cancellation/refund if the ticket already has a `VALID` gate scan or if `event.getStart()` has passed, preventing post-entry refund abuse.
+> - **🛠️ Half-Registered Keycloak Cleanup (`KeycloakAdminService`):** `registerUser` wraps password setup, role mapping, and PostgreSQL save in a compensating `catch` block (`deleteUserInKeycloak`) so failed sign-ups delete the orphan Keycloak account cleanly and don't block future registration.
+> - **🛠️ RabbitMQ Retry Limit & Dead-Letter Queues (`RabbitMQConfig`):** Configured `eventhub.dlx` + `email.ticket.confirmation.dlq` / `waitlist.ticket.released.dlq` and 3-attempt exponential backoff retries (`default-requeue-rejected=false`) to prevent infinite SMTP retry loops.
+> - **🛠️ Client Checkout Signature Verification (`PaymentVerificationController`):** Added `POST /api/v1/payments/verify` verifying `razorpay_order_id`, `razorpay_payment_id`, and `razorpay_signature` directly after Razorpay checkout on localhost.
+> - **🛠️ Docker `502` & Local Proxy Port Fix (`compose.production.yml` & `vite.config.ts`):** Set `SERVER_PORT: 8080` on the Docker `backend` service so `nginx.conf` (`proxy_pass http://backend:8080`) connects cleanly, and set `vite.config.ts` default `/api` target to `http://localhost:8081`.
+> - **✨ Local Razorpay Demo Mode (`DemoPaymentController`):** Added `app.razorpay.demo-mode` toggle to simulate Razorpay `payment.captured` webhooks locally end-to-end.
 
 ---
 
@@ -331,12 +347,19 @@ EventHub solves this using `TicketReservationExpiryService`:
     AND r.expiresAt <= :now
   ORDER BY r.expiresAt
   ```
-- Marked with `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`), ensuring that if multiple backend instances run concurrently, only one node processes a given expired reservation.
+- Marked with `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`), and guarded across scaled instances with **`@SchedulerLock`** (`ShedLockConfig` backed by `shedlock` table in PostgreSQL), ensuring multiple backend nodes neither execute duplicate cron runs nor process the same reservation twice.
 - For every expired record:
   1. Transitions `reservation.status` to `EXPIRED`.
   2. Transitions `ticket.status` to `EXPIRED`.
-  3. Increments inventory back to the pool (`ticketTypeRepository.releaseOne(ticketTypeId)`).
+  3. Increments inventory back to the pool (`ticketTypeRepository.releaseOne(ticketTypeId)` and `redisInventoryGate.releaseSeat(...)`).
   4. Enqueues a `TICKET_RELEASED` event into the Outbox table so waiting attendees can be notified.
+
+### 4.6 Flash-Sale Crowd Control & Scaling Layers (`Waiting Room`, `Redis Gate`, `Read Replicas`, `ShedLock`)
+To keep PostgreSQL responsive when thousands of users hit checkout simultaneously:
+1. **Virtual Waiting Room (`WaitingRoomService`):** Users join a Redis sorted-set FIFO queue (`POST /api/v1/events/{eventId}/waiting-room/join`). A ShedLock-guarded scheduler pops batches (`ZPOPMIN`, default 200 every 5s) and issues short-lived Redis checkout passes (`pass-ttl-seconds: 300`). `TicketReservationService.reserve` rejects checkout unless `hasValidCheckoutPass` succeeds (`app.waiting-room.require-pass=true`), and the frontend polls `/waiting-room/status` until `ADMITTED`.
+2. **Redis Inventory Gate (`RedisInventoryGateService`):** Before touching PostgreSQL, an atomic Lua script decrements cached ticket stock in Redis (and rolls back via `TransactionSynchronization` if the DB transaction fails). Sold-out bursts fail immediately in memory without wasting DB pool connections.
+3. **Read/Write Split (`ReadReplicaRoutingDataSource`):** Extends Spring's `AbstractRoutingDataSource` using `TransactionSynchronizationManager.isCurrentTransactionReadOnly()` to send `@Transactional(readOnly = true)` queries to a PostgreSQL read replica (`REPLICA_DATASOURCE_URL`), keeping primary connections dedicated to reservations and payments.
+4. **Multi-Instance Cron Coordination (`ShedLock`):** `WaitingRoomService`, `TicketReservationExpiryService`, and `OutboxService` use `@SchedulerLock` so horizontal scaling (multiple ports behind Eureka + API Gateway) never double-admits batches or double-publishes outbox rows.
 
 ---
 
@@ -393,8 +416,15 @@ $$\text{Signature} = \text{HMAC-SHA256}(\text{Raw Webhook Payload}, \text{Shared
 | Webhook Event | System Reaction & State Mutations |
 | :--- | :--- |
 | **`payment.captured`** or **`order.paid`** | 1. Locks the reservation record via `findByRazorpayOrderIdWithLock`.<br>2. Verifies that the amount paid and currency (`INR`) match the reservation.<br>3. Transitions Ticket to `PURCHASED` and Reservation to `CONFIRMED`.<br>4. Generates a ZXing QR Code entity linked to the ticket.<br>5. Inserts a `TICKET_PURCHASED` event into the Outbox table for email notification. |
-| **`payment.failed`** | 1. Transitions Ticket and Reservation to `EXPIRED`.<br>2. Immediately releases the held inventory count (`releaseOne`).<br>3. Enqueues a `TICKET_RELEASED` event into the Outbox so waitlisted attendees can be promoted. |
+| **`payment.failed`** | 1. Logs the failed attempt via `recordFailedPaymentAttempt` **without** marking the ticket/reservation `EXPIRED`.<br>2. Keeps the hold `PENDING_PAYMENT` so the user can retry payment on the same Razorpay order without triggering a false late-payment refund.<br>3. If the user abandons checkout completely, `TicketReservationExpiryService` expires the reservation and releases inventory after 15 minutes. |
 | **`refund.processed`** | 1. Identifies the reservation via `findByRazorpayPaymentIdWithLock`.<br>2. Transitions status from `REFUND_PENDING` to `CANCELLED`.<br>3. Restores inventory count and notifies waitlist. |
+
+#### Edge Case: Cancellation & Refund Abuse Prevention (`TicketServiceImpl.cancelTicket`)
+What happens if an attendee enters the venue, scans their QR code, and then tries to cancel their ticket for a refund?
+- `TicketServiceImpl.cancelTicket` acquires a lock on the reservation and checks **both**:
+  1. `ticketValidationRepository.existsByTicketIdAndStatus(ticket.getId(), TicketValidationStatusEnum.VALID)` — rejects cancellation if the ticket was already scanned at the gate.
+  2. `!LocalDateTime.now().isBefore(event.getStart())` — rejects cancellation once the event has started.
+- Both checks run **before** `razorpayService.refundPayment(...)` is invoked, preventing post-entry or post-start refunds.
 
 #### Edge Case: The "Late Payment" Race Condition
 What happens if a user begins checkout, waits 14 minutes and 59 seconds, the reservation expires at 15:00:00, but the bank confirms the payment at 15:00:05?
@@ -596,6 +626,10 @@ When an Administrator promotes a user from `ROLE_ATTENDEE` to `ROLE_ORGANIZER` v
   1. Calls Keycloak Admin REST API to add the new role and remove old roles.
   2. Updates the local PostgreSQL user table.
   3. If PostgreSQL or network fails during this operation, a `catch` block executes compensating REST calls back to Keycloak to roll back the role mapping to its original state, eliminating split-brain role drift.
+- **Compensating Registration Rollback (`KeycloakAdminService.registerUser`):**
+  1. Creates the user in Keycloak first (`createUserInKeycloak`) to obtain their UUID.
+  2. Wraps password setup (`setUserPasswordInKeycloak`), realm role mapping (`assignRealmRole`), and local `userRepository.save` inside a `try/catch` block.
+  3. On any failure, `deleteUserInKeycloak` sends `DELETE /admin/realms/{realm}/users/{userId}` (attaching any cleanup error via `addSuppressed`) so half-registered accounts never linger in Keycloak and block re-registration.
 
 ---
 

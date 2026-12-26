@@ -61,6 +61,7 @@ public class SecurityConfig {
                                         .requestMatchers("/api/v1/ticket-validations/**")
                                         .hasAnyRole("STAFF", "ORGANIZER", "ADMIN")
                                         .requestMatchers("/api/v1/events/*/waiting-room/**").hasRole("ATTENDEE")
+                                        .requestMatchers(HttpMethod.POST, "/api/v1/payments/verify").hasRole("ATTENDEE")
                                         .requestMatchers(HttpMethod.POST, "/api/v1/events/*/ticket-types/*/tickets").hasRole("ATTENDEE")
                                         .anyRequest().authenticated())
                 .csrf(csrf -> csrf.disable())    // Stateless

@@ -16,7 +16,7 @@ export function ErrorState({ message, retry }: { message: string, retry?: () => 
 
 export function PageHeader({ eyebrow, title, text, action, back }: { eyebrow?: string, title: string, text?: string, action?: ReactNode, back?: string }) {
   return <div className="page-header">
-    <div>{back && <Link className="back-link" to={back}><ArrowLeft size={16} /> Back</Link>}{eyebrow && <span className="eyebrow">{eyebrow}</span>}<h1>{title}</h1>{text && <p>{text}</p>}</div>{action}
+    <div>{back && <Link className="back-link" to={back}><ArrowLeft size={16} /> Back</Link>}{eyebrow && <span className="eyebrow sticker-badge">{eyebrow}</span>}<h1>{title}</h1>{text && <p>{text}</p>}</div>{action}
   </div>
 }
 

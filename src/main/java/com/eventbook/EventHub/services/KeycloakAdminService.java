@@ -70,21 +70,27 @@ public class KeycloakAdminService {
         // 2. Create User in Keycloak target realm
         String userId = createUserInKeycloak(adminToken, dto);
 
-        // 3. Set User Password in Keycloak
-        setUserPasswordInKeycloak(adminToken, userId, dto.getPassword());
-        assignRealmRole(adminToken, userId, selectedRole);
+        try {
+            // 3. Set User Password and Role in Keycloak
+            setUserPasswordInKeycloak(adminToken, userId, dto.getPassword());
+            assignRealmRole(adminToken, userId, selectedRole);
 
-        // 4. Save/Provision User in local PostgreSQL Database
-        User newUser = new User();
-        newUser.setId(UUID.fromString(userId));
-        newUser.setName(dto.getName());
-        newUser.setEmail(dto.getEmail());
-        newUser.setRole(selectedRole);
-        newUser.setAuthProvider(AuthProvider.KEYCLOAK);
-        newUser.setProviderId(userId);
+            // 4. Save/Provision User in local PostgreSQL Database
+            User newUser = new User();
+            newUser.setId(UUID.fromString(userId));
+            newUser.setName(dto.getName());
+            newUser.setEmail(dto.getEmail());
+            newUser.setRole(selectedRole);
+            newUser.setAuthProvider(AuthProvider.KEYCLOAK);
+            newUser.setProviderId(userId);
 
-        log.info("Registered new user {} with role {} via Keycloak Admin API", dto.getEmail(), selectedRole);
-        return userRepository.save(newUser);
+            User saved = userRepository.save(newUser);
+            log.info("Registered new user {} with role {} via Keycloak Admin API", dto.getEmail(), selectedRole);
+            return saved;
+        } catch (RuntimeException failure) {
+            deleteUserInKeycloak(adminToken, userId, failure);
+            throw failure;
+        }
     }
 
     public Optional<User> updateUserRole(UUID userId, Role newRole) {
@@ -283,6 +289,21 @@ public class KeycloakAdminService {
             restTemplate.postForEntity(mappingUrl, new HttpEntity<>(roles.toString(), headers), Void.class);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to assign Keycloak realm role " + role.name(), e);
+        }
+    }
+
+    private void deleteUserInKeycloak(String adminToken, String userId, RuntimeException originalFailure) {
+        String userUrl = serverUrl + "/admin/realms/" + targetRealm + "/users/" + userId;
+        HttpHeaders headers = new HttpHeaders();
+        if (adminToken != null) {
+            headers.setBearerAuth(adminToken);
+        }
+        try {
+            restTemplate.exchange(userUrl, HttpMethod.DELETE, new HttpEntity<>(headers), Void.class);
+            log.warn("Deleted half-registered Keycloak user {} after registration failure", userId);
+        } catch (RuntimeException cleanupFailure) {
+            originalFailure.addSuppressed(cleanupFailure);
+            log.error("Failed to delete half-registered Keycloak user {}: {}", userId, cleanupFailure.getMessage());
         }
     }
 
